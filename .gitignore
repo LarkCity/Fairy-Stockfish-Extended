@@ -41,3 +41,8 @@ src/*.txt
 # IDEs
 .vscode
 .idea
+# WebAssembly build
+src/wasm-build/
+src/stockfish.js
+src/stockfish.wasm
+src/stockfish.worker.js

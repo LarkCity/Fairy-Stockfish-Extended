@@ -764,8 +764,9 @@ bool is_extended_betza(const std::string& betza) {
     }
     for (auto& initial : lines)
         for (auto& modality : initial)
-            for (auto& [_, line] : modality)
+            for (auto& entry : modality)
             {
+                const Line& line = entry.second;
                 if (!line.slider.empty() && !line.hopper.empty()
                     && (line.slider.size() != line.hopper.size()
                         || std::any_of(line.slider.begin(), line.slider.end(), [&](const auto& s) {

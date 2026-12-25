@@ -56,6 +56,15 @@ make -f Makefile_js build
 npm install ffish
 ```
 
+### WebAssembly engine
+Unlike ffish.js, this is the whole engine with its UCI protocol, for browsers and Node.js.
+```bash
+cd src/
+
+# Requires emscripten 3.1.43, and makes stockfish.js, stockfish.wasm, and stockfish.worker.js
+make -f Makefile_wasm -j2 build
+```
+
 ## Testing & Validation
 
 All test commands below assume the current directory is `src/`.

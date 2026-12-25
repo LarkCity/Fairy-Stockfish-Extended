@@ -1,0 +1,59 @@
+# Fairy-Stockfish, a UCI chess variant playing engine derived from Stockfish
+# Copyright (C) 2018-2022 Fabian Fichter
+#
+# Fairy-Stockfish is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# Fairy-Stockfish is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+# Builds the engine for browsers and Node.js with Emscripten 3.1.43:
+#   make -f Makefile_wasm build
+# The script defines Stockfish(), which returns a promise of an object with
+#   postMessage(command), addMessageListener(listener), and the file system FS,
+# e.g., to write a variants.ini. It uses threads, so browsers need cross-origin isolation.
+# For the library ffish.js, see Makefile_js.
+
+EXE = stockfish.js
+
+SRCS = benchmark.cpp betza.cpp bitbase.cpp bitboard.cpp endgame.cpp evaluate.cpp main.cpp \
+	material.cpp misc.cpp movegen.cpp movepick.cpp pawns.cpp position.cpp psqt.cpp \
+	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp ucioption.cpp tune.cpp syzygy/tbprobe.cpp \
+	nnue/evaluate_nnue.cpp nnue/features/half_ka_v2.cpp nnue/features/half_ka_v2_variants.cpp \
+	partner.cpp parser.cpp piece.cpp variant.cpp xboard.cpp wasm.cpp
+
+OBJS = $(SRCS:%.cpp=wasm-build/%.o)
+
+CXX = em++
+STACK = 8388608
+
+CXXFLAGS += -std=c++17 -O3 -flto -pthread -fno-exceptions -DNDEBUG -DLARGEBOARDS \
+	-DPRECOMPUTED_MAGICS -DNNUE_EMBEDDING_OFF -DNO_PREFETCH -DUSE_POPCNT -Wall
+
+# Searches with more threads than in the pool start a little later
+LDFLAGS += -s PROXY_TO_PTHREAD=1 -s PTHREAD_POOL_SIZE=3 -s STACK_SIZE=$(STACK) \
+	-s DEFAULT_PTHREAD_STACK_SIZE=$(STACK) -s INITIAL_MEMORY=134217728 -s ALLOW_MEMORY_GROWTH=1 \
+	-s MAXIMUM_MEMORY=2147483648 -s MODULARIZE=1 -s EXPORT_NAME=Stockfish -s EXIT_RUNTIME=0 \
+	-s ENVIRONMENT=web,worker,node -s FORCE_FILESYSTEM=1 -s EXPORTED_RUNTIME_METHODS=FS,ccall \
+	-s ASSERTIONS=0 --pre-js wasm.js -Wno-pthreads-mem-growth
+
+.PHONY: build clean
+
+build: $(EXE)
+
+$(EXE): $(OBJS) wasm.js
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(OBJS) -o $@
+
+wasm-build/%.o: %.cpp $(wildcard *.h nnue/*.h nnue/*/*.h syzygy/*.h)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	rm -rf wasm-build $(EXE) stockfish.wasm stockfish.worker.js

@@ -387,7 +387,7 @@ Value extended_piece_value(Phase phase, PieceType pt) {
     const auto    random = [&]() {
         Bitboard b = rng.rand<Bitboard>();
 #ifdef LARGEBOARDS
-        b = (b << 64) | rng.rand<uint64_t>();
+        b = (b << 64) | Bitboard(rng.rand<uint64_t>());
 #endif
         return b;
     };

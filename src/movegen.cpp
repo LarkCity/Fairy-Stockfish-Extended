@@ -39,7 +39,11 @@ ExtMove* make_move_and_gating(const Position& pos,
     //if it's "wall or move", and they chose non-null move, skip even generating wall move
     if (pos.walling() && !(pos.wall_or_move() && (from != to)))
     {
-        Bitboard b = pos.board_bb() & ~((pos.pieces() ^ from) | to);
+        // Shots leave the target square empty, and swaps leave both occupied
+        Bitboard b = pos.board_bb()
+                   & ~(T == SHOT   ? pos.pieces() ^ to
+                       : T == SWAP ? pos.pieces()
+                                   : (pos.pieces() ^ from) | to);
         if (T == CASTLING)
         {
             Square kto =
@@ -53,7 +57,8 @@ ExtMove* make_move_and_gating(const Position& pos,
             b ^= pos.capture_square(to);
 
         if (pos.walling_rule() == ARROW)
-            b &= moves_bb(us, type_of(pos.piece_on(from)), to, pos.pieces() ^ from);
+            b &= T == SHOT ? moves_bb(us, type_of(pos.piece_on(from)), from, pos.pieces() ^ to)
+                           : moves_bb(us, type_of(pos.piece_on(from)), to, pos.pieces() ^ from);
 
         //Any current or future wall variant must follow the walling region rule if set:
         b &= pos.walling_region(us);
@@ -75,8 +80,9 @@ ExtMove* make_move_and_gating(const Position& pos,
 
     *moveList++ = make<T>(from, to, pt);
 
-    // Gating moves
-    if (pos.seirawan_gating() && (pos.gates(us) & from))
+    // Gating moves, but not if there still is a piece on the square of the gate
+    if (pos.seirawan_gating() && (pos.gates(us) & from) && T != SHOT && T != FRIENDLY_CAPTURE
+        && T != SWAP)
         for (PieceSet ps = pos.piece_types(); ps;)
         {
             PieceType pt_gating = pop_lsb(ps);
@@ -156,7 +162,7 @@ ExtMove* generate_pawn_moves(const Position& pos, ExtMove* moveList, Bitboard ta
 
     const Bitboard promotionZone         = pos.promotion_zone(Us);
     const Bitboard standardPromotionZone = pos.sittuyin_promotion() ? Bitboard(0) : promotionZone;
-    const Bitboard doubleStepRegion      = pos.double_step_region(Us);
+    const Bitboard doubleStepRegion      = pos.initial_region(Us, PAWN);
     const Bitboard tripleStepRegion      = pos.triple_step_region(Us);
 
     const Bitboard pawns      = pos.pieces(Us, PAWN);
@@ -311,7 +317,7 @@ ExtMove* generate_moves(const Position& pos, ExtMove* moveList, PieceType Pt, Bi
     {
         Square from = pop_lsb(bb);
 
-        Bitboard  attacks        = pos.attacks_from(Us, Pt, from);
+        Bitboard  attacks        = pos.captures_from(Us, Pt, from);
         Bitboard  quiets         = pos.moves_from(Us, Pt, from);
         Bitboard  b              = ((attacks & pos.pieces()) | (quiets & ~pos.pieces()));
         Bitboard  b1             = b & target;
@@ -391,6 +397,50 @@ ExtMove* generate_moves(const Position& pos, ExtMove* moveList, PieceType Pt, Bi
             while (epSquares)
                 moveList =
                   make_move_and_gating<EN_PASSANT>(pos, moveList, Us, from, pop_lsb(epSquares));
+    }
+
+    return moveList;
+}
+
+
+// Generates the moves of pieces with extended notation that stay on their square,
+// or that end on an own piece. The latter count as quiet moves. In check, it depends
+// on legal() whether they help.
+template<Color Us, GenType Type>
+ExtMove* generate_special_moves(const Position& pos, ExtMove* moveList, PieceType pt) {
+
+    for (Bitboard bb = pos.pieces(Us, pt); bb;)
+    {
+        const Square        from  = pop_lsb(bb);
+        const ExtendedMoves moves = pos.extended_from(Us, pt, from, pos.pieces(), pos.pieces(Us));
+
+        if (Type != QUIETS)
+            for (Bitboard b = moves.shots & pos.pieces(~Us) & pos.board_bb(Us, pt); b;)
+            {
+                const Square to = pop_lsb(b);
+                moveList =
+                  make_move_and_gating<SHOT>(pos, moveList, Us, from, to,
+                                             moves.captures & to ? AMBIGUOUS_SHOT : NO_PIECE_TYPE);
+            }
+
+        if (Type != CAPTURES)
+        {
+            const Bitboard others = pos.pieces(Us) & pos.board_bb(Us, pt) & ~square_bb(from);
+            for (Bitboard b = moves.friends & others & ~pos.pieces(KING) & ~pos.pseudo_royals(); b;)
+                moveList =
+                  make_move_and_gating<FRIENDLY_CAPTURE>(pos, moveList, Us, from, pop_lsb(b));
+
+            for (Bitboard b = moves.swaps & others; b;)
+            {
+                const Square to = pop_lsb(b);
+                // The other piece has to be allowed on its new square, and able to leave it again
+                const PieceType other = type_of(pos.piece_on(to));
+                if ((pos.board_bb(Us, other) & from)
+                    && ((PseudoMoves[0][Us][other][from] | PseudoAttacks[Us][other][from])
+                        & pos.board_bb()))
+                    moveList = make_move_and_gating<SWAP>(pos, moveList, Us, from, to);
+            }
+        }
     }
 
     return moveList;
@@ -486,7 +536,7 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
     // King moves
     if (pos.count<KING>(Us) && (!Checks || pos.blockers_for_king(~Us) & ksq))
     {
-        Bitboard b = ((pos.attacks_from(Us, KING, ksq) & pos.pieces())
+        Bitboard b = ((pos.captures_from(Us, KING, ksq) & pos.pieces())
                       | (pos.moves_from(Us, KING, ksq) & ~pos.pieces()))
                    & (Type == EVASIONS ? ~pos.pieces(Us) : target);
         while (b)
@@ -503,6 +553,11 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
                     moveList = make_move_and_gating<CASTLING>(pos, moveList, Us, ksq,
                                                               pos.castling_rook_square(cr));
     }
+
+    // Other moves of pieces with extended notation
+    if (!Checks)
+        for (PieceSet ps = pos.extended_pieces(); ps;)
+            moveList = generate_special_moves<Us, Type>(pos, moveList, pop_lsb(ps));
 
     return moveList;
 }

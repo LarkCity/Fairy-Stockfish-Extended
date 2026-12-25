@@ -114,6 +114,7 @@ extern Bitboard  BoardSizeBB[FILE_NB][RANK_NB];
 extern RiderType AttackRiderTypes[PIECE_TYPE_NB];
 extern PieceSet  PinUnsafeTypes;
 extern PieceSet  SniperTypes;
+extern PieceSet  ExtendedTypes;  // pieces with extended Betza notation
 extern RiderType MoveRiderTypes[2][PIECE_TYPE_NB];
 
 #ifdef LARGEBOARDS
@@ -485,6 +486,28 @@ inline RiderType pop_rider(RiderType* r) {
     return r2;
 }
 
+/// ExtendedMoves has the target squares of a piece with extended Betza notation.
+/// They do not consider what is on the target square.
+
+struct ExtendedMoves {
+    Bitboard quiets   = 0;
+    Bitboard captures = 0;
+    Bitboard shots    = 0;  // captures without moving
+    Bitboard friends  = 0;  // captures of own pieces
+    Bitboard swaps    = 0;  // changing places with own pieces
+
+    ExtendedMoves operator|(const ExtendedMoves& m) const {
+        return {quiets | m.quiets, captures | m.captures, shots | m.shots, friends | m.friends,
+                swaps | m.swaps};
+    }
+};
+
+ExtendedMoves extended_moves(
+  Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own, bool initial = false);
+
+inline bool is_extended(PieceType pt) { return ExtendedTypes & pt; }
+
+
 inline Bitboard attacks_bb(Color c, PieceType pt, Square s, Bitboard occupied) {
     Bitboard  b = LeaperAttacks[c][pt][s];
     RiderType r = AttackRiderTypes[pt];
@@ -492,6 +515,11 @@ inline Bitboard attacks_bb(Color c, PieceType pt, Square s, Bitboard occupied) {
     assert(!(b & ~PseudoAttacks[c][pt][s]));
     if (!r)
         return b;
+    if (r & RIDER_EXTENDED)
+    {
+        const ExtendedMoves moves = extended_moves(c, pt, s, occupied, 0);
+        return moves.captures | moves.shots;
+    }
     do
         b |= rider_attacks_bb(pop_rider(&r), s, occupied);
     while (r);
@@ -507,6 +535,8 @@ inline Bitboard moves_bb(Color c, PieceType pt, Square s, Bitboard occupied) {
     assert(!(b & ~PseudoMoves[Initial][c][pt][s]));
     if (!r)
         return b;
+    if (r & RIDER_EXTENDED)
+        return extended_moves(c, pt, s, occupied, 0, Initial).quiets;
     do
         b |= rider_attacks_bb(pop_rider(&r), s, occupied);
     while (r);

@@ -343,6 +343,7 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
         {
             std::string color = c == WHITE ? "White" : "Black";
             parse_attribute("mobilityRegion" + color + capitalizedPiece, v->mobilityRegion[c][pt]);
+            parse_attribute("initialRegion" + color + capitalizedPiece, v->initialRegion[c][pt]);
         }
     }
     // piece values
@@ -469,6 +470,29 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("blastOnCapture", v->blastOnCapture);
     parse_attribute("blastImmuneTypes", v->blastImmuneTypes, v->pieceToChar);
     parse_attribute("mutuallyImmuneTypes", v->mutuallyImmuneTypes, v->pieceToChar);
+    // pieces that can not capture each other
+    const auto& it_cannot_capture = config.find("cannotCaptureTypes");
+    if (it_cannot_capture != config.end())
+    {
+        std::string       symbol;
+        std::stringstream ss(it_cannot_capture->second);
+        for (PieceSet& types : v->cannotCaptureTypes)
+            types = NO_PIECE_SET;
+        while (ss >> symbol && symbol != "-")
+        {
+            size_t idx   = v->pieceToChar.find(toupper(symbol[0]));
+            bool   valid = idx != std::string::npos && symbol.size() > 2 && symbol[1] == ':';
+            for (size_t i = 2; valid && i < symbol.size(); i++)
+            {
+                size_t idx2 = v->pieceToChar.find(toupper(symbol[i]));
+                valid       = idx2 != std::string::npos;
+                if (valid)
+                    v->cannotCaptureTypes[idx] |= PieceType(idx2);
+            }
+            if (DoCheck && !valid)
+                std::cerr << "cannotCaptureTypes - Invalid entry: " << symbol << std::endl;
+        }
+    }
     parse_attribute("petrifyOnCaptureTypes", v->petrifyOnCaptureTypes, v->pieceToChar);
     parse_attribute("petrifyBlastPieces", v->petrifyBlastPieces);
     parse_attribute("doubleStep", v->doubleStep);
@@ -678,6 +702,38 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     // Check for limitations. These combinations of options are not supported
     // and would lead to crashes or incorrect move generation/game results,
     // so the variant is rejected (see VariantMap::parse_istream).
+
+    // Extended Betza notation that is invalid or not supported
+    bool     flipsWrong = false, ownMoves = false;
+    PieceSet royals = piece_set(KING);
+    if (v->extinctionPseudoRoyal)
+        royals |= v->extinctionPieceTypes;
+    for (PieceSet ps = v->pieceTypes; ps;)
+    {
+        PieceType pt     = pop_lsb(ps);
+        PieceType movePt = pt == KING ? v->kingType : pt;
+        if (v->cannotCaptureTypes[pt] & royals)
+            errors.push_back("Royal pieces can not be part of cannotCaptureTypes.");
+        if (!is_custom(movePt) || !is_extended_betza(v->customPiece[movePt - CUSTOM_PIECES]))
+            continue;
+        const std::string error = betza_error(v->customPiece[movePt - CUSTOM_PIECES]);
+        if (!error.empty())
+            errors.push_back(piece_name(pt) + " - Invalid Betza notation: " + error + ".");
+        for (const auto& pattern : parse_extended_betza(v->customPiece[movePt - CUSTOM_PIECES]))
+        {
+            const MoveLeg& last = pattern.legs.back();
+            const bool     own  = last.targets & (TARGET_FRIEND | TARGET_SWAP);
+            flipsWrong |= own || last.shot;
+            ownMoves |= own;
+        }
+    }
+    if (flipsWrong && v->flipEnclosedPieces)
+        errors.push_back(
+          "Shots and moves onto own pieces are incompatible with flipEnclosedPieces.");
+    if (ownMoves
+        && (v->diagonalLines || v->twoBoards || (v->pieceTypes & piece_set(JANGGI_CANNON))))
+        errors.push_back(
+          "Moves onto own pieces are incompatible with diagonalLines, twoBoards and janggiCannon.");
 
     // Drops are generated without a gating square, but walling would still
     // place a wall on the square decoded from the drop move.

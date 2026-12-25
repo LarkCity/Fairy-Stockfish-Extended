@@ -244,6 +244,10 @@ enum MoveType : int {
     PIECE_PROMOTION = 5 << (2 * SQUARE_BITS),
     PIECE_DEMOTION  = 6 << (2 * SQUARE_BITS),
     SPECIAL         = 7 << (2 * SQUARE_BITS),
+    // Moves of pieces with extended Betza notation
+    SHOT             = 8 << (2 * SQUARE_BITS),   // captures without moving
+    FRIENDLY_CAPTURE = 9 << (2 * SQUARE_BITS),   // captures an own piece
+    SWAP             = 10 << (2 * SQUARE_BITS),  // changes places with an own piece
 };
 
 constexpr int MOVE_TYPE_BITS = 4;
@@ -569,12 +573,13 @@ enum RiderType : int {
     RIDER_GRASSHOPPER_H   = 1 << 11,
     RIDER_GRASSHOPPER_V   = 1 << 12,
     RIDER_GRASSHOPPER_D   = 1 << 13,
+    RIDER_EXTENDED        = 1 << 14,  // not a table, see extended_moves()
     HOPPING_RIDERS = RIDER_CANNON_H | RIDER_CANNON_V | RIDER_CANNON_DIAG | RIDER_GRASSHOPPER_H
                    | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D,
     LAME_LEAPERS        = RIDER_LAME_DABBABA | RIDER_HORSE | RIDER_ELEPHANT | RIDER_JANGGI_ELEPHANT,
     ASYMMETRICAL_RIDERS = RIDER_HORSE | RIDER_JANGGI_ELEPHANT | RIDER_GRASSHOPPER_H
-                        | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D,
-    NON_SLIDING_RIDERS = HOPPING_RIDERS | LAME_LEAPERS | RIDER_NIGHTRIDER,
+                        | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D | RIDER_EXTENDED,
+    NON_SLIDING_RIDERS = HOPPING_RIDERS | LAME_LEAPERS | RIDER_NIGHTRIDER | RIDER_EXTENDED,
 };
 
 extern Value PieceValue[PHASE_NB][PIECE_NB];
@@ -1111,6 +1116,21 @@ inline bool is_gating(Move m) {
 }
 
 inline bool is_pass(Move m) { return type_of(m) == SPECIAL && from_sq(m) == to_sq(m); }
+
+/// is_on_own_piece() tests for moves where the target square is occupied by an own piece,
+/// except for castling. They do not count as captures.
+constexpr bool is_on_own_piece(Move m) {
+    return type_of(m) == FRIENDLY_CAPTURE || type_of(m) == SWAP;
+}
+
+/// is_ambiguous_shot() tests for shots of pieces that could also capture the same piece by
+/// moving, so that the notation has to tell them apart. The bits of the promotion type
+/// mark them, since the position might not be available, e.g., for the moves of a PV.
+constexpr PieceType AMBIGUOUS_SHOT = PAWN;
+
+inline bool is_ambiguous_shot(Move m) {
+    return type_of(m) == SHOT && gating_type(m) == AMBIGUOUS_SHOT;
+}
 
 constexpr Move make_move(Square from, Square to) { return Move((from << SQUARE_BITS) + to); }
 

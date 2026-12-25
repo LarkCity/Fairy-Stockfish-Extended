@@ -379,8 +379,41 @@ int slider_fraction(std::map<Direction, int> slider) {
 }
 
 
+// Estimate the value of a piece with extended Betza notation by
+// its average mobility on boards with some random pieces
+Value extended_piece_value(Phase phase, PieceType pt) {
+    constexpr int SAMPLES = 8;
+    PRNG          rng(20180502);
+    const auto    random = [&]() {
+        Bitboard b = rng.rand<Bitboard>();
+#ifdef LARGEBOARDS
+        b = (b << 64) | rng.rand<uint64_t>();
+#endif
+        return b;
+    };
+    double v0 = 0;
+    int    n  = 0;
+    for (int i = 0; i < SAMPLES; i++)
+    {
+        const Bitboard occupied = random() & random(), own = occupied & random();
+        for (File f = FILE_A; f <= pieceMap.maxFile; ++f)
+            for (Rank r = RANK_1; r <= pieceMap.maxRank; ++r, n++)
+            {
+                const ExtendedMoves m = extended_moves(WHITE, pt, make_square(f, r), occupied, own);
+                v0 += 85 * popcount(m.captures) + 110 * popcount(m.shots)
+                    + (phase == MG ? 40 : 45) * popcount(m.quiets) + 5 * popcount(m.friends)
+                    + 5 * popcount(m.swaps);
+            }
+    }
+    v0 /= n;
+    return Value(v0 * exp(v0 / 10000));
+}
+
+
 // Estimate piece value
 Value piece_value(Phase phase, PieceType pt) {
+    if (is_extended(pt))
+        return extended_piece_value(phase, pt);
     const PieceInfo* pi = pieceMap.find(pt)->second;
     int              v0 = (phase == MG ? 60 : 60) * pi->steps[0][MODALITY_CAPTURE].size()
            + (phase == MG ? 30 : 40) * pi->steps[0][MODALITY_QUIET].size()
@@ -460,7 +493,7 @@ void init(const Variant* v) {
                      pi->steps[0][MODALITY_QUIET].begin(), pi->steps[0][MODALITY_QUIET].end(),
                      [](const std::pair<const Direction, int>& d) { return d.first < SOUTH / 2; });
         bool isSlowLeaper =
-          !isSlider
+          !isSlider && pi->patterns.empty()
           && !std::any_of(
             pi->steps[0][MODALITY_QUIET].begin(), pi->steps[0][MODALITY_QUIET].end(),
             [](const std::pair<const Direction, int>& d) { return dist(d.first) > 1; });

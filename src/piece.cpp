@@ -47,9 +47,15 @@ const std::string horizontals = "rlsh";
 // from_betza creates a piece by parsing Betza notation
 // https://en.wikipedia.org/wiki/Betza%27s_funny_notation
 PieceInfo* from_betza(const std::string& betza, const std::string& name) {
-    PieceInfo* p                               = new PieceInfo();
-    p->name                                    = name;
-    p->betza                                   = betza;
+    PieceInfo* p = new PieceInfo();
+    p->name      = name;
+    p->betza     = betza;
+    // Notation beyond steps, sliders and hoppers has its own representation
+    if (is_extended_betza(betza))
+    {
+        p->patterns = parse_extended_betza(betza);
+        return p;
+    }
     std::vector<MoveModality> moveModalities   = {};
     bool                      hopper           = false;
     bool                      rider            = false;
@@ -194,6 +200,8 @@ PieceInfo* janggi_elephant_piece() {
 
 void PieceMap::init(const Variant* v) {
     clear_all();
+    maxFile = v ? v->maxFile : FILE_MAX;
+    maxRank = v ? v->maxRank : RANK_MAX;
     add(PAWN, from_betza("fmWfceF", "pawn"));
     add(KNIGHT, from_betza("N", "knight"));
     add(BISHOP, from_betza("B", "bishop"));

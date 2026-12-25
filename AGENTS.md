@@ -87,6 +87,9 @@ All test commands below assume the current directory is `src/`.
 # Regression testing
 ../tests/regression.sh
 
+# Pieces with extended Betza notation, and invalid notation
+../tests/betza.sh
+
 # Reproducible search test
 ../tests/reprosearch.sh
 

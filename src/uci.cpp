@@ -612,6 +612,9 @@ string UCI::move(const Position& pos, Move m) {
         if (gating_square(m) != from)
             move += UCI::square(pos, gating_square(m));
     }
+    // Shots are written like captures, unless the piece could also move there
+    else if (is_ambiguous_shot(m))
+        move += 'x';
 
     // Wall square
     if (pos.walling() && CurrentProtocol != XBOARD)

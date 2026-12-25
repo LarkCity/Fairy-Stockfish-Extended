@@ -40,6 +40,7 @@ Bitboard  BoardSizeBB[FILE_NB][RANK_NB];
 RiderType AttackRiderTypes[PIECE_TYPE_NB];
 PieceSet  PinUnsafeTypes;
 PieceSet  SniperTypes;
+PieceSet  ExtendedTypes;
 RiderType MoveRiderTypes[2][PIECE_TYPE_NB];
 
 Magic RookMagicsH[SQUARE_NB];
@@ -246,12 +247,192 @@ std::string Bitboards::pretty(Bitboard b) {
     return s;
 }
 
+namespace {
+
+const std::vector<MovePattern>* extendedPatterns[PIECE_TYPE_NB];
+int                             extendedMaxFile, extendedMaxRank;
+
+// ExtendedTracer follows the moves of a pattern. If the occupancy is ignored, it finds
+// the squares that can be reached with any occupancy.
+struct ExtendedTracer {
+    const std::vector<MoveLeg>& legs;
+    ExtendedMoves&              moves;
+    const Bitboard              occupied;
+    const Bitboard              own;
+    const int                   sign;
+    const bool                  anyOccupancy;
+    // The squares where legs ended already, to skip other ways to the same square
+    std::vector<Bitboard> visited = {};
+
+    static bool advance(int& file, int& rank, const Step& s, int sign) {
+        file += sign * s.first;
+        rank += sign * s.second;
+        return file >= 0 && file <= extendedMaxFile && rank >= 0 && rank <= extendedMaxRank;
+    }
+
+    // Is a leap possible with the pieces on the way?
+    bool can_leap(const MoveLeg& leg, Square from, const Step& s) const {
+        int  x = std::abs(s.first), y = std::abs(s.second);
+        Step diagonal(s.first > 0   ? 1
+                      : s.first < 0 ? -1
+                                    : 0,
+                      s.second > 0   ? 1
+                      : s.second < 0 ? -1
+                                     : 0);
+        Step     straight = x > y ? Step(diagonal.first, 0) : Step(0, diagonal.second);
+        int      file = file_of(from), rank = rank_of(from);
+        Bitboard path = 0;
+        // First straight, then diagonally
+        for (int i = 1; i < std::max(x, y); i++)
+        {
+            advance(file, rank, i <= std::abs(x - y) ? straight : diagonal, sign);
+            path |= make_square(File(file), Rank(rank));
+        }
+        return leg.lame ? !(path & occupied) : bool(path & occupied);
+    }
+
+    void finish(const MoveLeg& leg, Square to) {
+        if (leg.shot)
+        {
+            moves.shots |= to;
+            return;
+        }
+        if (leg.targets & TARGET_EMPTY)
+            moves.quiets |= to;
+        if (leg.targets & TARGET_ENEMY)
+            moves.captures |= to;
+        if (leg.targets & TARGET_FRIEND)
+            moves.friends |= to;
+        if (leg.targets & TARGET_SWAP)
+            moves.swaps |= to;
+    }
+
+    void follow(std::size_t index, int prev, Square from) {
+        const MoveLeg&    leg   = legs[index];
+        const std::size_t count = index ? leg.turns[prev].size() : leg.steps.size();
+        for (std::size_t i = 0; i < count; i++)
+        {
+            const int   dir  = index ? leg.turns[prev][i] : int(i);
+            const Step& step = leg.steps[dir];
+            int         file = file_of(from), rank = rank_of(from);
+            if ((leg.lame || leg.leapHurdle) && !anyOccupancy)
+            {
+                int f = file, r = rank;
+                if (!advance(f, r, step, sign) || !can_leap(leg, from, step))
+                    continue;
+            }
+            bool jumped = !leg.hopper;
+            for (int n = 1; !leg.max || n <= leg.max; n++)
+            {
+                if (!advance(file, rank,
+                             leg.cycle.empty() ? step : leg.cycle[(n - 1) % leg.cycle.size()],
+                             sign))
+                    break;
+                const Square to      = make_square(File(file), Rank(rank));
+                const bool   blocked = !anyOccupancy && (occupied & to);
+                // Shots can also hit what they pass
+                if (leg.shot)
+                {
+                    if (jumped && n >= leg.min)
+                        finish(leg, to);
+                    if (anyOccupancy)
+                        jumped = true;
+                    else if (blocked)
+                    {
+                        if ((own & to) && (leg.ride == RIDE_ALL || (leg.ride && n == 1)))
+                            continue;
+                        if (jumped && !leg.shotOverAll)
+                            break;
+                        jumped = true;
+                    }
+                    continue;
+                }
+                if (!jumped)
+                {
+                    jumped = blocked || anyOccupancy;
+                    continue;
+                }
+                if (blocked && (own & to) && (leg.ride == RIDE_ALL || (leg.ride && n == 1)))
+                    continue;
+                if (leg.skipFirst && n == 1)
+                    continue;
+                if (n >= leg.min)
+                {
+                    if (index + 1 == legs.size())
+                        finish(leg, to);
+                    else if (anyOccupancy
+                             || (leg.targets & (blocked ? TARGET_HURDLE : TARGET_EMPTY)))
+                    {
+                        // With only two legs, every way is different
+                        bool seen = false;
+                        if (legs.size() > 2)
+                        {
+                            Bitboard& b = visited[index * MAX_LEG_STEPS + dir];
+                            seen        = b & to;
+                            b |= to;
+                        }
+                        if (!seen)
+                            follow(index + 1, dir, to);
+                    }
+                }
+                if (blocked || (leg.grasshopper && !anyOccupancy))
+                    break;
+            }
+        }
+    }
+};
+
+ExtendedMoves trace_moves(Color     c,
+                          PieceType pt,
+                          Square    s,
+                          Bitboard  occupied,
+                          Bitboard  own,
+                          bool      initial,
+                          bool      anyOccupancy) {
+    ExtendedMoves moves;
+    for (const MovePattern& pattern : *extendedPatterns[pt])
+    {
+        if (pattern.initial != initial)
+            continue;
+        // The starting square is empty during the move
+        ExtendedTracer tracer{
+          pattern.legs,        moves,       occupied & ~square_bb(s), own & ~square_bb(s),
+          c == WHITE ? 1 : -1, anyOccupancy};
+        if (pattern.legs.size() > 2)
+            tracer.visited.resize(pattern.legs.size() * MAX_LEG_STEPS);
+        tracer.follow(0, 0, s);
+    }
+    const Bitboard others = ~square_bb(s);
+    moves.quiets &= others;
+    moves.captures &= others;
+    moves.shots &= others;
+    moves.friends &= others;
+    moves.swaps &= others;
+    return moves;
+}
+
+}  // namespace
+
+/// extended_moves() returns the target squares of a piece with extended Betza notation.
+/// The squares of own pieces are only relevant for pieces that can pass over them.
+/// Initial moves are separate and do not include the other ones.
+
+ExtendedMoves
+extended_moves(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own, bool initial) {
+    assert(is_extended(pt));
+    return trace_moves(c, pt, s, occupied, own, initial, false);
+}
+
 /// Bitboards::init_pieces() initializes piece move/attack bitboards and rider types
 
 void Bitboards::init_pieces() {
 
     PinUnsafeTypes = NO_PIECE_SET;
     SniperTypes    = NO_PIECE_SET;
+    ExtendedTypes  = NO_PIECE_SET;
+
+    extendedMaxFile = pieceMap.maxFile;
+    extendedMaxRank = pieceMap.maxRank;
 
     for (PieceType pt = PAWN; pt <= KING; ++pt)
     {
@@ -300,6 +481,40 @@ void Bitboards::init_pieces() {
                         riderTypes |= limit == 1 ? RIDER_GRASSHOPPER_D : RIDER_CANNON_DIAG;
                 }
             }
+        }
+
+        // Pieces with extended notation do not use any tables
+        extendedPatterns[pt] = &pi->patterns;
+        if (!pi->patterns.empty())
+        {
+            AttackRiderTypes[pt] = MoveRiderTypes[0][pt] = MoveRiderTypes[1][pt] = RIDER_EXTENDED;
+            ExtendedTypes |= pt;
+            PinUnsafeTypes |= pt;
+            for (Color c : {WHITE, BLACK})
+                for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+                {
+                    LeaperAttacks[c][pt][s] = LeaperMoves[0][c][pt][s] = LeaperMoves[1][c][pt][s] =
+                      0;
+                    PseudoAttacks[c][pt][s]  = 0;
+                    PseudoMoves[0][c][pt][s] = PseudoMoves[1][c][pt][s] = 0;
+                }
+            for (Color c : {WHITE, BLACK})
+                for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+                {
+                    if (file_of(s) > extendedMaxFile || rank_of(s) > extendedMaxRank)
+                        continue;
+                    for (bool initial : {false, true})
+                        PseudoMoves[initial][c][pt][s] =
+                          trace_moves(c, pt, s, 0, 0, initial, true).quiets;
+                    const ExtendedMoves moves = trace_moves(c, pt, s, 0, 0, false, true)
+                                              | trace_moves(c, pt, s, 0, 0, true, true);
+                    // Pseudo attacks are also used in reverse to find attackers. The edge of
+                    // the board can make a difference between both, so include both of them.
+                    PseudoAttacks[c][pt][s] |= moves.captures | moves.shots;
+                    for (Bitboard b = moves.captures | moves.shots; b;)
+                        PseudoAttacks[~c][pt][pop_lsb(b)] |= s;
+                }
+            continue;
         }
 
         // Pieces whose attacks are not fully covered by slider_blockers()

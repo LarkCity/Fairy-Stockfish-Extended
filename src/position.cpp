@@ -994,9 +994,10 @@ Bitboard Position::slider_blockers(Bitboard sliders, Square s, Bitboard& pinners
 
 /// Position::attackers_to() computes a bitboard of all pieces which attack a
 /// given square. Slider attacks use the occupied bitboard to indicate occupancy.
+/// The own pieces of the attacker among them matter for pieces that can pass over them.
 
-Bitboard
-Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCannons) const {
+Bitboard Position::attackers_to(
+  Square s, Bitboard occupied, Color c, Bitboard janggiCannons, Bitboard own) const {
 
     // Use a faster version for variants with moderate rule variations
     if (var->fastAttacks)
@@ -1117,7 +1118,13 @@ Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCann
                 while (asymmetricals)
                 {
                     Square s2 = pop_lsb(asymmetricals);
-                    if (attacks_bb(c, move_pt, s2, occupied) & s)
+                    if (is_extended(move_pt))
+                    {
+                        const ExtendedMoves moves = extended_from(c, pt, s2, occupied, own);
+                        if ((moves.captures | moves.shots) & s)
+                            b |= s2;
+                    }
+                    else if (attacks_bb(c, move_pt, s2, occupied) & s)
                         b |= s2;
                 }
             }
@@ -1275,11 +1282,20 @@ bool Position::legal(Move m) const {
                 return false;
     }
 
+    // Some pieces can not capture each other
+    if (var->cannotCaptureTypes[type_of(moved_piece(m))]
+        && (capture(m) || type_of(m) == FRIENDLY_CAPTURE)
+        && (var->cannotCaptureTypes[type_of(moved_piece(m))]
+            & type_of(piece_on(type_of(m) == EN_PASSANT ? capture_square(to) : to))))
+        return false;
+
     // Check for attacks to pseudo-royal pieces
     if (var->extinctionPseudoRoyal)
     {
         Square   kto      = to;
-        Bitboard occupied = (type_of(m) != DROP ? pieces() ^ from : pieces());
+        Bitboard occupied = type_of(m) == DROP || type_of(m) == SWAP || type_of(m) == SHOT
+                            ? pieces()
+                            : pieces() ^ from;
         if (walling_rule() == DUCK)
             occupied ^= st->wallSquares;
         if (walling() || is_gating(m))
@@ -1305,6 +1321,9 @@ bool Position::legal(Move m) const {
             occupied ^= to | rto;
         }
         occupied |= kto;
+        // Nothing moves to the target of a shot
+        if (type_of(m) == SHOT)
+            occupied ^= kto;
         if (type_of(m) == EN_PASSANT)
             occupied &= ~square_bb(capture_square(kto));
         if (capture(m) && blast_on_capture())
@@ -1319,7 +1338,9 @@ bool Position::legal(Move m) const {
         if (type_of(m) == DROP && (extinction_piece_types() & type_of(moved_piece(m))))
             pseudoRoyals |= square_bb(to);
         Bitboard pseudoRoyalsTheirs = st->pseudoRoyals & pieces(~sideToMove);
-        if (is_ok(from) && (pseudoRoyals & from))
+        if (type_of(m) == SWAP && bool(pseudoRoyals & from) != bool(pseudoRoyals & kto))
+            pseudoRoyals ^= square_bb(from) ^ kto;
+        else if (is_ok(from) && (pseudoRoyals & from) && type_of(m) != SHOT && type_of(m) != SWAP)
             pseudoRoyals ^= square_bb(from) ^ kto;
         // Piece type after promotion/demotion (for shogi-style promotions as well)
         PieceType newType = type_of(m) == PROMOTION ? promotion_type(m)
@@ -1350,14 +1371,20 @@ bool Position::legal(Move m) const {
                 Square sr = pop_lsb(pseudoRoyals);
                 // Touching pseudo-royal pieces are immune
                 if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                    && (attackers_to(sr, occupied, ~us) & attackerCandidatesTheirs))
+                    && (attackers_to(sr, occupied, ~us, pieces(JANGGI_CANNON),
+                                     pieces(~us) & occupied & ~square_bb(kto))
+                        & attackerCandidatesTheirs))
                     return false;
             }
         // Look for duple check
         if (var->dupleCheck)
         {
             Bitboard pseudoRoyalCandidates = st->pseudoRoyalCandidates & pieces(sideToMove);
-            if (is_ok(from) && (pseudoRoyalCandidates & from))
+            if (is_ok(from) && (pseudoRoyalCandidates & from) && type_of(m) != SHOT
+                && !(type_of(m) == SWAP && (pseudoRoyalCandidates & kto)))
+                pseudoRoyalCandidates ^= square_bb(from) ^ kto;
+            else if (type_of(m) == SWAP && !(pseudoRoyalCandidates & from)
+                     && (pseudoRoyalCandidates & kto))
                 pseudoRoyalCandidates ^= square_bb(from) ^ kto;
             if (newType != NO_PIECE_TYPE && (extinction_piece_types() & newType))
                 pseudoRoyalCandidates |= kto;
@@ -1380,6 +1407,31 @@ bool Position::legal(Move m) const {
     if (capture(m) && (mutually_immune_types() & type_of(moved_piece(m)))
         && (type_of(moved_piece(m)) == type_of(piece_on(to))))
         return false;
+
+    // Moves of extended notation where the piece remains on its square, or where the target
+    // is an own piece, have another occupancy than other moves.
+    if ((type_of(m) == SHOT || is_on_own_piece(m)) && count<KING>(us))
+    {
+        Bitboard occupied = type_of(m) == SHOT ? pieces() ^ to
+                          : type_of(m) == SWAP ? pieces()
+                                               : pieces() ^ from;
+        if (walling())
+            occupied |= gating_square(m);
+        Square ksq = square<KING>(us);
+        if (type_of(m) != SHOT && ksq == from)
+            ksq = to;
+        else if (type_of(m) == SWAP && ksq == to)
+            ksq = from;
+        if ((var->flyingGeneral || st->bikjang)
+            && (attacks_bb(~us, ROOK, ksq, occupied) & pieces(~us, KING)))
+            return false;
+        if (var->makpongRule && checkers() && ksq != square<KING>(us))
+            return false;
+        Bitboard target = type_of(m) == SHOT ? square_bb(to) : Bitboard(0);
+        return !(
+          attackers_to(ksq, occupied, ~us, pieces(JANGGI_CANNON) & ~target, pieces(~us) & ~target)
+          & ~target);
+    }
 
     // En passant captures are a tricky special case. Because they are rather
     // uncommon, we do it simply by testing whether the king is attacked after
@@ -1455,7 +1507,8 @@ bool Position::legal(Move m) const {
     // If the moving piece is a king, check whether the destination square is
     // attacked by the opponent.
     if (type_of(moved_piece(m)) == KING)
-        return !attackers_to(to, occupied, ~us);
+        return !attackers_to(to, occupied, ~us, pieces(JANGGI_CANNON),
+                             pieces(~us) & occupied & ~square_bb(to));
 
     // Return early when without king
     if (!count<KING>(us))
@@ -1474,7 +1527,9 @@ bool Position::legal(Move m) const {
         janggiCannons ^= to;
 
     // A non-king move is legal if the king is not under attack after the move.
-    return !(attackers_to(square<KING>(us), occupied, ~us, janggiCannons) & ~SquareBB[to]);
+    return !(attackers_to(square<KING>(us), occupied, ~us, janggiCannons,
+                          pieces(~us) & occupied & ~SquareBB[to])
+             & ~SquareBB[to]);
 }
 
 
@@ -1567,13 +1622,13 @@ bool Position::pseudo_legal(const Move m) const {
         if (!(pawn_attacks_bb(us, from) & pieces(~us) & to)         // Not a capture
             && !((from + pawn_push(us) == to) && !(pieces() & to))  // Not a single push
             && !((from + 2 * pawn_push(us) == to)                   // Not a double push
-                 && (double_step_region(us) & from) && !(pieces() & (to | (to - pawn_push(us)))))
+                 && (initial_region(us, PAWN) & from) && !(pieces() & (to | (to - pawn_push(us)))))
             && !((from + 3 * pawn_push(us) == to)  // Not a triple push
                  && (triple_step_region(us) & from)
                  && !(pieces() & (to | (to - pawn_push(us)) | (to - 2 * pawn_push(us))))))
             return false;
     }
-    else if (!((capture(m) ? attacks_from(us, type_of(pc), from)
+    else if (!((capture(m) ? captures_from(us, type_of(pc), from)
                            : moves_from(us, type_of(pc), from))
                & to))
         return false;
@@ -1624,6 +1679,47 @@ bool Position::gives_check(Move m) const {
     if (!count<KING>(~sideToMove))
         return false;
 
+    // Moves of extended notation where the piece remains on its square
+    if (type_of(m) == SHOT)
+    {
+        Bitboard remaining = pieces() ^ to;
+        // Petrified pieces can not give check
+        Bitboard petrified =
+          var->petrifyOnCaptureTypes & type_of(moved_piece(m)) ? square_bb(from) : Bitboard(0);
+        return attackers_to(square<KING>(~sideToMove), remaining, sideToMove,
+                            pieces(JANGGI_CANNON) & remaining)
+             & remaining & ~petrified;
+    }
+    // and where the target is an own piece
+    if (is_on_own_piece(m))
+    {
+        Square   ksq       = square<KING>(~sideToMove);
+        Bitboard remaining = type_of(m) == SWAP ? pieces() : pieces() ^ from;
+        // Petrified pieces turn into walls
+        bool petrified =
+          type_of(m) == FRIENDLY_CAPTURE && (var->petrifyOnCaptureTypes & type_of(moved_piece(m)));
+        Bitboard own = pieces(sideToMove) & remaining & ~(petrified ? square_bb(to) : Bitboard(0));
+        // Attacks by one of the moved pieces
+        auto attacks = [&](PieceType pt, Square s) {
+            if (!(board_bb(sideToMove, pt) & ksq))
+                return false;
+            if (extended_piece(pt))
+            {
+                const ExtendedMoves moves = extended_from(sideToMove, pt, s, remaining, own);
+                return bool((moves.captures | moves.shots) & ksq);
+            }
+            Bitboard b = attacks_bb(sideToMove, pt == KING ? king_type() : pt, s, remaining);
+            if (pt == SOLDIER
+                && relative_rank(sideToMove, s, max_rank()) < var->soldierPromotionRank)
+                b &= file_bb(s);
+            return bool(b & ksq);
+        };
+        return (attackers_to(ksq, remaining, sideToMove, pieces(JANGGI_CANNON), own) & remaining
+                & ~(square_bb(from) | to))
+            || (!petrified && attacks(type_of(piece_on(from)), to))
+            || (type_of(m) == SWAP && attacks(type_of(piece_on(to)), from));
+    }
+
     Bitboard occupied      = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
     Bitboard janggiCannons = pieces(JANGGI_CANNON);
     if (type_of(moved_piece(m)) == JANGGI_CANNON)
@@ -1631,10 +1727,12 @@ bool Position::gives_check(Move m) const {
     else if (janggiCannons & to)
         janggiCannons ^= to;
 
+    // Petrified pieces turn into walls
+    const bool petrifies = (var->petrifyOnCaptureTypes & type_of(moved_piece(m))) && capture(m);
+
     // Is there a direct check? Pieces can not attack outside of their mobility region.
     if (type_of(m) != PROMOTION && type_of(m) != PIECE_PROMOTION && type_of(m) != PIECE_DEMOTION
-        && type_of(m) != CASTLING
-        && !((var->petrifyOnCaptureTypes & type_of(moved_piece(m))) && capture(m))
+        && type_of(m) != CASTLING && !petrifies
         && (board_bb(sideToMove, type_of(moved_piece(m))) & square<KING>(~sideToMove)))
     {
         PieceType pt = type_of(moved_piece(m));
@@ -1643,6 +1741,13 @@ bool Position::gives_check(Move m) const {
             if (attacks_bb(sideToMove, pt, to, occupied)
                 & attacks_bb(sideToMove, pt, to, occupied & ~janggiCannons)
                 & square<KING>(~sideToMove))
+                return true;
+        }
+        else if (extended_piece(pt))
+        {
+            const ExtendedMoves moves =
+              extended_from(sideToMove, pt, to, occupied, (pieces(sideToMove) & occupied) | to);
+            if ((moves.captures | moves.shots) & square<KING>(~sideToMove))
                 return true;
         }
         else if (AttackRiderTypes[pt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
@@ -1657,17 +1762,29 @@ bool Position::gives_check(Move m) const {
     // Is there a discovered check?
     if (((type_of(m) != DROP && (blockers_for_king(~sideToMove) & from))
          || (non_sliding_riders() & pieces(sideToMove)))
-        && attackers_to(square<KING>(~sideToMove), occupied, sideToMove, janggiCannons) & occupied)
+        && attackers_to(square<KING>(~sideToMove), occupied, sideToMove, janggiCannons,
+                        petrifies ? pieces(sideToMove) & occupied & ~square_bb(to)
+                                  : (pieces(sideToMove) & occupied) | to)
+             & occupied & ~(petrifies ? square_bb(to) : Bitboard(0)))
         return true;
+
+    // Attacks of a piece on a new square, where pieces can pass over their own ones
+    auto attacks_king = [&](PieceType pt, Square s, Bitboard occ, Bitboard own) {
+        const Square ksq = square<KING>(~sideToMove);
+        if (!extended_piece(pt))
+            return bool(attacks_bb(sideToMove, pt, s, occ) & ksq);
+        const ExtendedMoves moves = extended_from(sideToMove, pt, s, occ, own);
+        return bool((moves.captures | moves.shots) & board_bb(sideToMove, pt) & ksq);
+    };
 
     // Is there a check by gated pieces?
     if (is_gating(m)
-        && attacks_bb(sideToMove, gating_type(m), gating_square(m), (pieces() ^ from) | to)
-             & square<KING>(~sideToMove))
+        && attacks_king(gating_type(m), gating_square(m), (pieces() ^ from) | to,
+                        (pieces(sideToMove) ^ from) | to))
         return true;
 
     // Petrified piece can't give check
-    if ((var->petrifyOnCaptureTypes & type_of(moved_piece(m))) && capture(m))
+    if (petrifies)
         return false;
 
     // Is there a check by special diagonal moves?
@@ -1696,17 +1813,15 @@ bool Position::gives_check(Move m) const {
         return false;
 
     case PROMOTION :
-        return attacks_bb(sideToMove, promotion_type(m), to, pieces() ^ from)
-             & square<KING>(~sideToMove);
+        return attacks_king(promotion_type(m), to, pieces() ^ from, pieces(sideToMove) ^ from);
 
     case PIECE_PROMOTION :
-        return attacks_bb(sideToMove, promoted_piece_type(type_of(moved_piece(m))), to,
-                          pieces() ^ from)
-             & square<KING>(~sideToMove);
+        return attacks_king(promoted_piece_type(type_of(moved_piece(m))), to, pieces() ^ from,
+                            pieces(sideToMove) ^ from);
 
     case PIECE_DEMOTION :
-        return attacks_bb(sideToMove, type_of(unpromoted_piece_on(from)), to, pieces() ^ from)
-             & square<KING>(~sideToMove);
+        return attacks_king(type_of(unpromoted_piece_on(from)), to, pieces() ^ from,
+                            pieces(sideToMove) ^ from);
 
     // En passant capture with check? We have already handled the case
     // of direct checks and ordinary discovered check, so the only case we
@@ -1716,7 +1831,9 @@ bool Position::gives_check(Move m) const {
         Square   capsq = capture_square(to);
         Bitboard b     = (pieces() ^ from ^ capsq) | to;
 
-        return attackers_to(square<KING>(~sideToMove), b) & pieces(sideToMove) & b;
+        return attackers_to(square<KING>(~sideToMove), b, sideToMove, pieces(JANGGI_CANNON),
+                            (pieces(sideToMove) ^ from) | to)
+             & b;
     }
     default :  //CASTLING
     {
@@ -1790,12 +1907,13 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     auto& dp                        = st->dirtyPiece;
     dp.dirty_num                    = 1;
 
-    Color  us       = sideToMove;
-    Color  them     = ~us;
-    Square from     = from_sq(m);
-    Square to       = to_sq(m);
-    Piece  pc       = moved_piece(m);
-    Piece  captured = piece_on(type_of(m) == EN_PASSANT ? capture_square(to) : to);
+    Color  us   = sideToMove;
+    Color  them = ~us;
+    Square from = from_sq(m);
+    Square to   = to_sq(m);
+    Piece  pc   = moved_piece(m);
+    Piece  captured =
+      type_of(m) == SWAP ? NO_PIECE : piece_on(type_of(m) == EN_PASSANT ? capture_square(to) : to);
     if (to == from)
     {
         assert((type_of(m) == PROMOTION && sittuyin_promotion())
@@ -1807,7 +1925,9 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     st->pass                    = is_pass(m);
 
     assert(color_of(pc) == us);
-    assert(captured == NO_PIECE || color_of(captured) == (type_of(m) != CASTLING ? them : us));
+    assert(captured == NO_PIECE
+           || color_of(captured)
+                == (type_of(m) != CASTLING && type_of(m) != FRIENDLY_CAPTURE ? them : us));
     assert(type_of(captured) != KING);
 
     if (check_counting() && givesCheck)
@@ -1845,7 +1965,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         if (type_of(captured) == PAWN)
             st->pawnKey ^= Zobrist::psq[captured][capsq];
         else
-            st->nonPawnMaterial[them] -= PieceValue[MG][captured];
+            st->nonPawnMaterial[color_of(captured)] -= PieceValue[MG][captured];
 
         if (Eval::useNNUE)
         {
@@ -1869,6 +1989,9 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
               : unpromotedCaptured
                 ? ~unpromotedCaptured
                 : make_piece(~color_of(captured), main_promotion_pawn_type(color_of(captured)));
+            // Own pieces return to the hand of their owner
+            if (type_of(m) == FRIENDLY_CAPTURE)
+                pieceToHand = ~pieceToHand;
             add_to_hand(pieceToHand);
             if (!free_drops())
             {
@@ -1911,7 +2034,15 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         // Reset rule 50 counter for irreversible drops
         st->rule50 = 0;
     }
-    else
+    else if (type_of(m) == SWAP)
+    {
+        const Piece other = piece_on(to);
+        const Key   swap  = Zobrist::psq[other][from] ^ Zobrist::psq[other][to];
+        k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to] ^ swap;
+        if (type_of(other) == PAWN)
+            st->pawnKey ^= swap;
+    }
+    else if (type_of(m) != SHOT)
     {
         k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
 
@@ -1929,11 +2060,13 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         k ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
 
     // Update castling rights if needed
-    if (type_of(m) != DROP && !is_pass(m) && st->castlingRights
-        && (castlingRightsMask[from] | castlingRightsMask[to]))
+    const int rightsMask = type_of(m) == DROP || is_pass(m) ? 0
+                         : type_of(m) == SHOT               ? castlingRightsMask[to]
+                                              : castlingRightsMask[from] | castlingRightsMask[to];
+    if (st->castlingRights && rightsMask)
     {
         k ^= Zobrist::castling[st->castlingRights];
-        st->castlingRights &= ~(castlingRightsMask[from] | castlingRightsMask[to]);
+        st->castlingRights &= ~rightsMask;
 
         // Remove castling rights from opponent on the same side if oppositeCastling
         if ((var->oppositeCastling) && (type_of(m) == CASTLING))
@@ -2044,10 +2177,23 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         {
             dp.piece[0] = pc;
             dp.from[0]  = from;
-            dp.to[0]    = to;
+            dp.to[0]    = type_of(m) == SHOT ? from : to;
         }
 
-        move_piece(from, to);
+        if (type_of(m) == SWAP)
+        {
+            if (Eval::useNNUE)
+            {
+                dp.dirty_num    = 2;
+                dp.piece[1]     = piece_on(to);
+                dp.handPiece[1] = NO_PIECE;
+                dp.from[1]      = to;
+                dp.to[1]        = from;
+            }
+            swap_pieces(from, to);
+        }
+        else if (type_of(m) != SHOT)
+            move_piece(from, to);
     }
 
     // If the moving piece is a pawn do some special extra work
@@ -2171,7 +2317,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         st->nonPawnMaterial[us] += PieceValue[MG][demotion] - PieceValue[MG][pc];
     }
     // Set en passant square(s) if the moved piece can be captured
-    else if (type_of(m) != DROP
+    else if (type_of(m) == NORMAL
              && ((PseudoMoves[1][us][type_of(pc)][from] & ~PseudoMoves[0][us][type_of(pc)][from])
                  & to))
     {
@@ -2218,8 +2364,10 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     // Remove gates
     if (gating())
     {
-        if (is_ok(from) && (gates(us) & from))
+        if (is_ok(from) && (gates(us) & from) && type_of(m) != SHOT)
             st->gatesBB[us] ^= from;
+        if (is_on_own_piece(m) && (gates(us) & to))
+            st->gatesBB[us] ^= to;
         if (type_of(m) == CASTLING && (gates(us) & to_sq(m)))
             st->gatesBB[us] ^= to_sq(m);
         if (gates(them) & to)
@@ -2249,7 +2397,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
           blast_on_capture()
             ? ((attacks_bb<KING>(to) & ((pieces(WHITE) | pieces(BLACK)) ^ pieces(PAWN))) | to)
                 & (pieces() ^ blastImmune)
-          : var->petrifyOnCaptureTypes & type_of(pc) ? square_bb(to)
+          : var->petrifyOnCaptureTypes & type_of(pc) ? square_bb(type_of(m) == SHOT ? from : to)
                                                      : Bitboard(0);
         while (blast)
         {
@@ -2316,8 +2464,9 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
             }
 
             // Make a wall square where the piece was
-            if (bsq == to ? bool(var->petrifyOnCaptureTypes & type_of(bpc))
-                          : var->petrifyBlastPieces)
+            if (bsq == (type_of(m) == SHOT ? from : to)
+                  ? bool(var->petrifyOnCaptureTypes & type_of(bpc))
+                  : var->petrifyBlastPieces)
             {
                 st->wallSquares |= bsq;
                 byTypeBB[ALL_PIECES] |= bsq;
@@ -2413,6 +2562,7 @@ void Position::undo_move(Move m) {
     Piece  pc   = piece_on(to);
 
     assert(type_of(m) == DROP || empty(from) || type_of(m) == CASTLING || is_gating(m)
+           || type_of(m) == SHOT || type_of(m) == SWAP
            || (type_of(m) == PROMOTION && sittuyin_promotion())
            || (is_pass(m) && (pass(us) || var->wallOrMove)));
     assert(type_of(st->capturedPiece) != KING);
@@ -2424,6 +2574,8 @@ void Position::undo_move(Move m) {
     if (st->capturedPiece && (blast_on_capture() || var->petrifyOnCaptureTypes))
     {
         Bitboard blast = attacks_bb<KING>(to) | to;
+        if (type_of(m) == SHOT)
+            blast |= from;
         while (blast)
         {
             Square bsq           = pop_lsb(blast);
@@ -2494,7 +2646,9 @@ void Position::undo_move(Move m) {
     {
         if (type_of(m) == DROP)
             undrop_piece(make_piece(us, in_hand_piece_type(m)), to);  // Remove the dropped piece
-        else
+        else if (type_of(m) == SWAP)
+            swap_pieces(from, to);
+        else if (type_of(m) != SHOT)
             move_piece(to, from);  // Put the piece back at the source square
 
         if (st->capturedPiece)
@@ -2513,12 +2667,15 @@ void Position::undo_move(Move m) {
             put_piece(st->capturedPiece, capsq, st->capturedpromoted,
                       st->unpromotedCapturedPiece);  // Restore the captured piece
             if (captures_to_hand())
-                remove_from_hand(
+            {
+                Piece pieceToHand =
                   !drop_loop() && st->capturedpromoted
                     ? (st->unpromotedCapturedPiece
                          ? ~st->unpromotedCapturedPiece
                          : make_piece(~color_of(st->capturedPiece), main_promotion_pawn_type(us)))
-                    : ~st->capturedPiece);
+                    : ~st->capturedPiece;
+                remove_from_hand(type_of(m) == FRIENDLY_CAPTURE ? ~pieceToHand : pieceToHand);
+            }
         }
     }
 
@@ -2753,6 +2910,11 @@ Value Position::blast_see(Move m) const {
 bool Position::see_ge(Move m, Value threshold) const {
 
     assert(is_ok(m));
+
+    // Pieces can not be recaptured after a shot
+    if (type_of(m) == SHOT && !blast_on_capture() && !must_capture()
+        && extinction_value() == VALUE_NONE)
+        return PieceValue[MG][piece_on(to_sq(m))] >= threshold;
 
     // Only deal with normal moves, assume others pass a simple SEE
     if (type_of(m) != NORMAL && type_of(m) != DROP && type_of(m) != PIECE_PROMOTION)

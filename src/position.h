@@ -154,6 +154,7 @@ class Position {
     EndgameEval        endgame_eval() const;
     Bitboard           double_step_region(Color c) const;
     Bitboard           triple_step_region(Color c) const;
+    Bitboard           initial_region(Color c, PieceType pt) const;
     bool               castling_enabled() const;
     bool               castling_dropped_piece() const;
     File               castling_kingside_file() const;
@@ -280,6 +281,7 @@ class Position {
     Bitboard check_squares(PieceType pt) const;
     Bitboard pinners(Color c) const;
     Bitboard checked_pseudo_royals(Color c) const;
+    Bitboard pseudo_royals() const;
 
     // Attacks to/from a given square
     Bitboard attackers_to(Square s) const;
@@ -287,8 +289,15 @@ class Position {
     Bitboard attackers_to(Square s, Bitboard occupied) const;
     Bitboard attackers_to(Square s, Bitboard occupied, Color c) const;
     Bitboard attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCannons) const;
+    Bitboard
+    attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCannons, Bitboard own) const;
     Bitboard attacks_from(Color c, PieceType pt, Square s) const;
     Bitboard moves_from(Color c, PieceType pt, Square s) const;
+    Bitboard captures_from(Color c, PieceType pt, Square s) const;
+    bool     extended_piece(PieceType pt) const;
+    PieceSet extended_pieces() const;
+    ExtendedMoves
+             extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own) const;
     Bitboard slider_blockers(Bitboard sliders, Square s, Bitboard& pinners, Color c) const;
 
     // Properties of moves
@@ -398,6 +407,7 @@ class Position {
     void           add_to_hand(Piece pc);
     void           remove_from_hand(Piece pc);
     void           drop_piece(Piece pc_hand, Piece pc_drop, Square s);
+    void           swap_pieces(Square s1, Square s2);
     void           undrop_piece(Piece pc_hand, Square s);
     Bitboard       find_drop_region(Direction dir, Square s, Bitboard occupied) const;
 };
@@ -1270,9 +1280,58 @@ inline Square Position::castling_rook_square(CastlingRights cr) const {
     return castlingRookSquare[cr];
 }
 
+/// Position::initial_region() has the squares where initial moves of a piece are possible
+
+inline Bitboard Position::initial_region(Color c, PieceType pt) const {
+    return var->initialRegion[c][pt] ? var->initialRegion[c][pt] : double_step_region(c);
+}
+
+inline bool Position::extended_piece(PieceType pt) const {
+    return is_extended(pt == KING ? king_type() : pt);
+}
+
+inline PieceSet Position::extended_pieces() const {
+    PieceSet ps = piece_types() & ExtendedTypes;
+    if ((piece_types() & KING) && is_extended(king_type()))
+        ps |= KING;
+    return ps;
+}
+
+/// Position::pseudo_royals() returns the pieces that must not be captured, if there are any
+
+inline Bitboard Position::pseudo_royals() const {
+    return var->extinctionPseudoRoyal ? st->pseudoRoyals : Bitboard(0);
+}
+
+/// Position::extended_from() has the moves of a piece with extended Betza notation
+/// including its initial moves
+
+inline ExtendedMoves
+Position::extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own) const {
+    PieceType     movePt = pt == KING ? king_type() : pt;
+    ExtendedMoves moves  = extended_moves(c, movePt, s, occupied, own);
+    if (initial_region(c, pt) & s)
+        moves = moves | extended_moves(c, movePt, s, occupied, own, true);
+    return moves;
+}
+
+/// Position::captures_from() is the subset of attacks_from() where the piece moves
+
+inline Bitboard Position::captures_from(Color c, PieceType pt, Square s) const {
+    return extended_piece(pt)
+           ? extended_from(c, pt, s, pieces(), pieces(c)).captures & board_bb(c, pt)
+           : attacks_from(c, pt, s);
+}
+
 inline Bitboard Position::attacks_from(Color c, PieceType pt, Square s) const {
     if (var->fastAttacks || var->fastAttacks2)
         return attacks_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
+
+    if (extended_piece(pt))
+    {
+        const ExtendedMoves moves = extended_from(c, pt, s, pieces(), pieces(c));
+        return (moves.captures | moves.shots) & board_bb(c, pt);
+    }
 
     PieceType movePt = pt == KING ? king_type() : pt;
     Bitboard  b      = attacks_bb(c, movePt, s, byTypeBB[ALL_PIECES]);
@@ -1306,10 +1365,13 @@ inline Bitboard Position::moves_from(Color c, PieceType pt, Square s) const {
     if (var->fastAttacks || var->fastAttacks2)
         return moves_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
 
+    if (extended_piece(pt))
+        return extended_from(c, pt, s, pieces(), pieces(c)).quiets & board_bb(c, pt);
+
     PieceType movePt = pt == KING ? king_type() : pt;
     Bitboard  b      = moves_bb(c, movePt, s, byTypeBB[ALL_PIECES]);
     // Add initial moves
-    if (double_step_region(c) & s)
+    if (initial_region(c, pt) & s)
         b |= moves_bb<true>(c, movePt, s, byTypeBB[ALL_PIECES]);
     // Xiangqi soldier
     if (pt == SOLDIER && !(promoted_soldiers(c) & s))
@@ -1345,6 +1407,11 @@ inline Bitboard Position::attackers_to(Square s, Color c) const {
 
 inline Bitboard Position::attackers_to(Square s, Bitboard occupied, Color c) const {
     return attackers_to(s, occupied, c, byTypeBB[JANGGI_CANNON]);
+}
+
+inline Bitboard
+Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCannons) const {
+    return attackers_to(s, occupied, c, janggiCannons, pieces(c) & occupied);
 }
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }
@@ -1415,13 +1482,14 @@ inline bool Position::is_chess960() const { return chess960; }
 inline bool Position::capture_or_promotion(Move m) const {
     assert(is_ok(m));
     return type_of(m) == PROMOTION || type_of(m) == EN_PASSANT
-        || (type_of(m) != CASTLING && !empty(to_sq(m)));
+        || (type_of(m) != CASTLING && !is_on_own_piece(m) && !empty(to_sq(m)));
 }
 
 inline bool Position::capture(Move m) const {
     assert(is_ok(m));
     // Castling is encoded as "king captures rook"
-    return (!empty(to_sq(m)) && type_of(m) != CASTLING && from_sq(m) != to_sq(m))
+    return (!empty(to_sq(m)) && type_of(m) != CASTLING && !is_on_own_piece(m)
+            && from_sq(m) != to_sq(m))
         || type_of(m) == EN_PASSANT;
 }
 
@@ -1517,6 +1585,17 @@ inline void Position::move_piece(Square from, Square to) {
         promotedPieces ^= fromTo;
     unpromotedBoard[to]   = unpromotedBoard[from];
     unpromotedBoard[from] = NO_PIECE;
+}
+
+inline void Position::swap_pieces(Square s1, Square s2) {
+
+    const Piece pc1 = piece_on(s1), pc2 = piece_on(s2);
+    const Piece unpromoted1 = unpromoted_piece_on(s1), unpromoted2 = unpromoted_piece_on(s2);
+    const bool  promoted1 = is_promoted(s1), promoted2 = is_promoted(s2);
+    remove_piece(s1);
+    remove_piece(s2);
+    put_piece(pc1, s2, promoted1, unpromoted1);
+    put_piece(pc2, s1, promoted2, unpromoted2);
 }
 
 inline void Position::do_move(Move m, StateInfo& newSt) { do_move(m, newSt, gives_check(m)); }

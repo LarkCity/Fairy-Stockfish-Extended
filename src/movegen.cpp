@@ -100,6 +100,21 @@ ExtMove* make_move_and_gating(const Position& pos,
     return moveList;
 }
 
+// Moves that can't open a gate, but have a wall in variants with walls. With wallOrMove,
+// passing with a wall is generated on its own.
+template<MoveType T>
+ExtMove* make_move_and_wall(const Position& pos,
+                            ExtMove*        moveList,
+                            Color           us,
+                            Square          from,
+                            Square          to,
+                            PieceType       pt = NO_PIECE_TYPE) {
+    if (pos.walling() && !pos.wall_or_move())
+        return make_move_and_gating<T>(pos, moveList, us, from, to, pt);
+    *moveList++ = make<T>(from, to, pt);
+    return moveList;
+}
+
 template<Color c, GenType Type, Direction D>
 ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square to) {
 
@@ -121,6 +136,28 @@ ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square to) {
     return moveList;
 }
 
+// Drops, each with every square where the wall can go in variants with walls
+ExtMove* make_drops(const Position& pos,
+                    ExtMove*        moveList,
+                    Color           us,
+                    Bitboard        b,
+                    PieceType       inHand,
+                    PieceType       dropped) {
+    const Bitboard free = pos.wall_after_drops()
+                          ? pos.board_bb() & ~pos.pieces() & pos.walling_region(us)
+                          : Bitboard(0);
+    while (b)
+    {
+        Square to = pop_lsb(b);
+        if (!pos.wall_after_drops())
+            *moveList++ = make_drop(to, inHand, dropped);
+        else
+            for (Bitboard walls = free & ~square_bb(to); walls;)
+                *moveList++ = make_drop(to, inHand, dropped, pop_lsb(walls));
+    }
+    return moveList;
+}
+
 template<Color Us, GenType Type>
 ExtMove* generate_drops(const Position& pos, ExtMove* moveList, PieceType pt, Bitboard b) {
     assert(Type != CAPTURES);
@@ -137,13 +174,11 @@ ExtMove* generate_drops(const Position& pos, ExtMove* moveList, PieceType pt, Bi
             Bitboard b2 = b;
             if (Type == QUIET_CHECKS)
                 b2 &= pos.check_squares(pos.promoted_piece_type(pt));
-            while (b2)
-                *moveList++ = make_drop(pop_lsb(b2), pt, pos.promoted_piece_type(pt));
+            moveList = make_drops(pos, moveList, Us, b2, pt, pos.promoted_piece_type(pt));
         }
         if (Type == QUIET_CHECKS || !pos.can_drop(Us, pt))
             b &= pos.check_squares(pt);
-        while (b)
-            *moveList++ = make_drop(pop_lsb(b), pt, pt);
+        moveList = make_drops(pos, moveList, Us, b, pt, pt);
     }
 
     return moveList;
@@ -261,8 +296,9 @@ ExtMove* generate_pawn_moves(const Position& pos, ExtMove* moveList, Bitboard ta
                 while (b)
                 {
                     Square to = pop_lsb(b);
-                    if (!(attacks_bb(Us, pt, to, pos.pieces() ^ from) & pos.pieces(Them)))
-                        *moveList++ = make<PROMOTION>(from, to, pt);
+                    if (attacks_bb(Us, pt, to, pos.pieces() ^ from) & pos.pieces(Them))
+                        continue;
+                    moveList = make_move_and_wall<PROMOTION>(pos, moveList, Us, from, to, pt);
                 }
             }
         }
@@ -375,11 +411,11 @@ ExtMove* generate_moves(const Position& pos, ExtMove* moveList, PieceType Pt, Bi
 
         // Shogi-style piece promotions
         while (b2)
-            *moveList++ = make<PIECE_PROMOTION>(from, pop_lsb(b2));
+            moveList = make_move_and_wall<PIECE_PROMOTION>(pos, moveList, Us, from, pop_lsb(b2));
 
         // Piece demotions
         while (b3)
-            *moveList++ = make<PIECE_DEMOTION>(from, pop_lsb(b3));
+            moveList = make_move_and_wall<PIECE_DEMOTION>(pos, moveList, Us, from, pop_lsb(b3));
 
         // Pawn-style promotions
         if ((Type == CAPTURES || Type == EVASIONS || Type == NON_EVASIONS) && pawnPromotions)
@@ -523,7 +559,10 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
 
         // Workaround for passing: Execute a non-move with any piece
         if (pos.pass(Us) && !pos.count<KING>(Us) && pos.pieces(Us))
-            *moveList++ = make<SPECIAL>(lsb(pos.pieces(Us)), lsb(pos.pieces(Us)));
+        {
+            Square from = lsb(pos.pieces(Us));
+            moveList    = make_move_and_wall<SPECIAL>(pos, moveList, Us, from, from);
+        }
 
         //if "wall or move", generate walling action with null move
         if (pos.wall_or_move())
@@ -544,7 +583,7 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
 
         // Passing move by king
         if (pos.pass(Us))
-            *moveList++ = make<SPECIAL>(ksq, ksq);
+            moveList = make_move_and_wall<SPECIAL>(pos, moveList, Us, ksq, ksq);
 
         if ((Type == QUIETS || Type == NON_EVASIONS) && pos.castling_king_piece(Us) == KING
             && pos.can_castle(Us & ANY_CASTLING))
@@ -621,19 +660,30 @@ namespace {
 // returned stack-wise. This keeps the large MAX_MOVES array off the machine
 // stack, whose 8MB limit deep searches can otherwise exceed (see issue #957),
 // and avoids a heap allocation for each MoveList.
-thread_local std::vector<std::unique_ptr<ExtMove[]>> moveBuffers;
-thread_local size_t                                  usedMoveBuffers = 0;
+struct MoveBuffer {
+    std::unique_ptr<ExtMove[]> moves;
+    int                        size;
+};
+thread_local std::vector<MoveBuffer> moveBuffers;
+thread_local size_t                  usedMoveBuffers = 0;
 
 }  // namespace
 
-ExtMove* acquire_move_buffer() {
+ExtMove* acquire_move_buffer(const Position& pos) {
+    const int size = pos.walling() ? MAX_WALLING_MOVES : MAX_MOVES;
     if (usedMoveBuffers == moveBuffers.size())
-        moveBuffers.emplace_back(new ExtMove[MAX_MOVES]);
-    return moveBuffers[usedMoveBuffers++].get();
+        moveBuffers.push_back({nullptr, 0});
+    MoveBuffer& buffer = moveBuffers[usedMoveBuffers++];
+    if (buffer.size < size)
+    {
+        buffer.moves.reset(new ExtMove[size]);
+        buffer.size = size;
+    }
+    return buffer.moves.get();
 }
 
 void release_move_buffer([[maybe_unused]] ExtMove* buffer) {
-    assert(usedMoveBuffers > 0 && moveBuffers[usedMoveBuffers - 1].get() == buffer);
+    assert(usedMoveBuffers > 0 && moveBuffers[usedMoveBuffers - 1].moves.get() == buffer);
     --usedMoveBuffers;
 }
 

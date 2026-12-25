@@ -597,7 +597,7 @@ string UCI::move(const Position& pos, Move m) {
       + UCI::square(pos, to);
 
     // Wall square
-    if (pos.walling() && CurrentProtocol == XBOARD)
+    if ((type_of(m) == DROP ? pos.wall_after_drops() : pos.walling()) && CurrentProtocol == XBOARD)
         move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
 
     if (type_of(m) == PROMOTION)
@@ -617,7 +617,7 @@ string UCI::move(const Position& pos, Move m) {
         move += 'x';
 
     // Wall square
-    if (pos.walling() && CurrentProtocol != XBOARD)
+    if ((type_of(m) == DROP ? pos.wall_after_drops() : pos.walling()) && CurrentProtocol != XBOARD)
         move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
 
     return move;

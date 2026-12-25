@@ -198,10 +198,13 @@ class Position {
     bool               walling() const;
     WallingRule        walling_rule() const;
     bool               wall_or_move() const;
+    bool               wall_after_drops() const;
+    bool               places_wall(Move m) const;
     Bitboard           walling_region(Color c) const;
     bool               seirawan_gating() const;
     bool               cambodian_moves() const;
     Bitboard           diagonal_lines() const;
+    PieceSet           diagonal_wazirs() const;
     bool               pass(Color c) const;
     bool               pass_on_stalemate(Color c) const;
     Bitboard           promoted_soldiers(Color c) const;
@@ -888,6 +891,17 @@ inline bool Position::wall_or_move() const {
     return var->wallOrMove;
 }
 
+inline bool Position::wall_after_drops() const {
+    assert(var != nullptr);
+    return walling() && var->wallAfterDrops;
+}
+
+/// Position::places_wall() tests whether a wall is a part of the move
+inline bool Position::places_wall(Move m) const {
+    return walling() && (!wall_or_move() || from_sq(m) == to_sq(m))
+        && (type_of(m) != DROP || wall_after_drops());
+}
+
 inline Bitboard Position::walling_region(Color c) const {
     assert(var != nullptr);
     return var->wallingRegion[c];
@@ -901,6 +915,11 @@ inline bool Position::seirawan_gating() const {
 inline bool Position::cambodian_moves() const {
     assert(var != nullptr);
     return var->cambodianMoves;
+}
+
+inline PieceSet Position::diagonal_wazirs() const {
+    assert(var != nullptr);
+    return var->diagonalWazirs;
 }
 
 inline Bitboard Position::diagonal_lines() const {
@@ -1347,10 +1366,10 @@ inline Bitboard Position::attacks_from(Color c, PieceType pt, Square s) const {
     // Janggi palace moves
     if (diagonal_lines() & s)
     {
-        PieceType diagType = movePt == WAZIR   ? FERS
-                           : movePt == SOLDIER ? PAWN
-                           : movePt == ROOK    ? BISHOP
-                                               : NO_PIECE_TYPE;
+        PieceType diagType = diagonal_wazirs() & pt ? FERS
+                           : movePt == SOLDIER      ? PAWN
+                           : movePt == ROOK         ? BISHOP
+                                                    : NO_PIECE_TYPE;
         if (diagType)
             b |= attacks_bb(c, diagType, s, pieces()) & diagonal_lines();
         else if (movePt == JANGGI_CANNON)
@@ -1385,10 +1404,10 @@ inline Bitboard Position::moves_from(Color c, PieceType pt, Square s) const {
     // Janggi palace moves
     if (diagonal_lines() & s)
     {
-        PieceType diagType = movePt == WAZIR   ? FERS
-                           : movePt == SOLDIER ? PAWN
-                           : movePt == ROOK    ? BISHOP
-                                               : NO_PIECE_TYPE;
+        PieceType diagType = diagonal_wazirs() & pt ? FERS
+                           : movePt == SOLDIER      ? PAWN
+                           : movePt == ROOK         ? BISHOP
+                                                    : NO_PIECE_TYPE;
         if (diagType)
             b |= attacks_bb(c, diagType, s, pieces()) & diagonal_lines();
         else if (movePt == JANGGI_CANNON)

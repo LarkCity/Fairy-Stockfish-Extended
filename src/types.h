@@ -216,7 +216,9 @@ constexpr int    SQUARE_BITS = 6;
     #endif
 
 constexpr int MAX_MOVES = 8192;
-constexpr int MAX_PLY   = 246;
+// With walls, there is each move for every square where the wall can go
+constexpr int MAX_WALLING_MOVES = 262144;
+constexpr int MAX_PLY           = 246;
 
 /// A move needs 16 bits to be stored
 ///
@@ -1107,8 +1109,12 @@ inline PieceType gating_type(Move m) {
     return PieceType((m >> (2 * SQUARE_BITS + MOVE_TYPE_BITS)) & (PIECE_TYPE_NB - 1));
 }
 
+/// gating_square() is the square of the gate or the wall. Drops have no origin square, so
+/// they keep that of the wall there, as the usual bits have the piece in hand.
 inline Square gating_square(Move m) {
-    return Square((m >> (2 * SQUARE_BITS + MOVE_TYPE_BITS + PIECE_TYPE_BITS)) & SQUARE_BIT_MASK);
+    return Square(
+      (m >> (type_of(m) == DROP ? SQUARE_BITS : 2 * SQUARE_BITS + MOVE_TYPE_BITS + PIECE_TYPE_BITS))
+      & SQUARE_BIT_MASK);
 }
 
 inline bool is_gating(Move m) {
@@ -1139,9 +1145,11 @@ inline Move make(Square from, Square to, PieceType pt = NO_PIECE_TYPE) {
     return Move((pt << (2 * SQUARE_BITS + MOVE_TYPE_BITS)) + T + (from << SQUARE_BITS) + to);
 }
 
-constexpr Move make_drop(Square to, PieceType pt_in_hand, PieceType pt_dropped) {
+constexpr Move
+make_drop(Square to, PieceType pt_in_hand, PieceType pt_dropped, Square wall = SQ_A1) {
     return Move((pt_in_hand << (2 * SQUARE_BITS + MOVE_TYPE_BITS + PIECE_TYPE_BITS))
-                + (pt_dropped << (2 * SQUARE_BITS + MOVE_TYPE_BITS)) + DROP + to);
+                + (pt_dropped << (2 * SQUARE_BITS + MOVE_TYPE_BITS)) + DROP + (wall << SQUARE_BITS)
+                + to);
 }
 
 constexpr Move reverse_move(Move m) { return make_move(to_sq(m), from_sq(m)); }

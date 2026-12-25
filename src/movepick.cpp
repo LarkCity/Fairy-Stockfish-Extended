@@ -93,7 +93,7 @@ MovePicker::MovePicker(const Position&              p,
     refutations{{killers[0], 0}, {killers[1], 0}, {cm, 0}},
     depth(d),
     ply(pl),
-    moves(acquire_move_buffer()) {
+    moves(acquire_move_buffer(p)) {
 
     assert(d > 0);
 
@@ -117,7 +117,7 @@ MovePicker::MovePicker(const Position&              p,
     ttMove(ttm),
     recaptureSquare(rs),
     depth(d),
-    moves(acquire_move_buffer()) {
+    moves(acquire_move_buffer(p)) {
 
     assert(d <= 0);
 
@@ -136,7 +136,7 @@ MovePicker::MovePicker(
     captureHistory(cph),
     ttMove(ttm),
     threshold(th),
-    moves(acquire_move_buffer()) {
+    moves(acquire_move_buffer(p)) {
 
     assert(!pos.checkers());
 

@@ -552,6 +552,7 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("wallingRegion", v->wallingRegion[WHITE]);
     parse_attribute("wallingRegion", v->wallingRegion[BLACK]);
     parse_attribute("wallOrMove", v->wallOrMove);
+    parse_attribute("wallAfterDrops", v->wallAfterDrops);
     parse_attribute("seirawanGating", v->seirawanGating);
     parse_attribute("cambodianMoves", v->cambodianMoves);
     parse_attribute("diagonalLines", v->diagonalLines);
@@ -735,10 +736,12 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
         errors.push_back(
           "Moves onto own pieces are incompatible with diagonalLines, twoBoards and janggiCannon.");
 
-    // Drops are generated without a gating square, but walling would still
-    // place a wall on the square decoded from the drop move.
-    if (v->pieceDrops && v->wallingRule)
-        errors.push_back("pieceDrops and any walling are incompatible.");
+    // Drops can only have walls that don't depend on how a piece moved
+    if (v->pieceDrops && v->wallAfterDrops
+        && (v->wallOrMove
+            || (v->wallingRule != NO_WALLING && v->wallingRule != DUCK
+                && v->wallingRule != STATIC)))
+        errors.push_back("pieceDrops only work together with wallingRule = duck or static.");
 
     // Options incompatible with royal kings
     if (v->pieceTypes & KING)

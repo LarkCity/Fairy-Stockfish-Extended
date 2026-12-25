@@ -98,6 +98,7 @@ All test commands below assume the current directory is `src/`.
 
 # Pieces with extended Betza notation, and invalid notation
 ../tests/betza.sh
+../tests/walls.sh
 
 # Reproducible search test
 ../tests/reprosearch.sh

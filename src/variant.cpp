@@ -2016,6 +2016,17 @@ Variant* Variant::conclude() {
         ranks |= rank_bb(r);
     boardBB &= ranks;
 
+    // Pieces that move like the wazir and can follow the diagonal lines
+    diagonalWazirs = piece_set(WAZIR);
+    if (kingType == WAZIR || (is_custom(kingType) && customPiece[kingType - CUSTOM_PIECES] == "W"))
+        diagonalWazirs |= KING;
+    for (PieceSet ps = pieceTypes; ps;)
+    {
+        PieceType pt = pop_lsb(ps);
+        if (is_custom(pt) && customPiece[pt - CUSTOM_PIECES] == "W")
+            diagonalWazirs |= pt;
+    }
+
     // Determine optimizations
     bool restrictedMobility = false;
     for (PieceSet ps = pieceTypes; !restrictedMobility && ps;)

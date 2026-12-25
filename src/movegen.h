@@ -53,9 +53,10 @@ inline bool operator<(const ExtMove& f, const ExtMove& s) { return f.value < s.v
 template<GenType>
 ExtMove* generate(const Position& pos, ExtMove* moveList);
 
-/// acquire_move_buffer() and release_move_buffer() hand out buffers of MAX_MOVES
-/// moves from a per-thread pool. Buffers have to be released in reverse order.
-ExtMove* acquire_move_buffer();
+/// acquire_move_buffer() and release_move_buffer() hand out buffers from
+/// a per-thread pool. They have room for MAX_MOVES moves, or MAX_WALLING_MOVES if walls are
+/// placed. Buffers have to be released in reverse order.
+ExtMove* acquire_move_buffer(const Position& pos);
 void     release_move_buffer(ExtMove* buffer);
 
 /// The MoveList struct is a simple wrapper around generate(). It sometimes comes
@@ -64,7 +65,7 @@ template<GenType T>
 struct MoveList {
 
     explicit MoveList(const Position& pos) :
-        moveList(acquire_move_buffer()),
+        moveList(acquire_move_buffer(pos)),
         last(generate<T>(pos, moveList)) {}
     ~MoveList() { release_move_buffer(moveList); }
 

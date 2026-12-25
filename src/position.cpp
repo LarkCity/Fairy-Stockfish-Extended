@@ -1141,9 +1141,8 @@ Bitboard Position::attackers_to(
     if (diagonal_lines() & s)
     {
         Bitboard diags = 0;
-        if (king_type() == WAZIR)
-            diags |= attacks_bb(~c, FERS, s, occupied) & pieces(c, KING);
-        diags |= attacks_bb(~c, FERS, s, occupied) & pieces(c, WAZIR);
+        for (PieceSet ps = diagonal_wazirs() & piece_types(); ps;)
+            diags |= attacks_bb(~c, FERS, s, occupied) & pieces(c, pop_lsb(ps));
         diags |= attacks_bb(~c, PAWN, s, occupied) & pieces(c, SOLDIER);
         diags |= rider_attacks_bb<RIDER_BISHOP>(s, occupied) & pieces(c, ROOK);
         diags |= rider_attacks_bb<RIDER_CANNON_DIAG>(s, occupied)
@@ -1269,9 +1268,10 @@ bool Position::legal(Move m) const {
                 return false;
     }
 
-    // No legal moves from target square
+    // No legal moves from target square. The duck will leave its square again.
     if (immobility_illegal() && (type_of(m) == DROP || type_of(m) == NORMAL)
-        && !(PseudoMoves[0][us][type_of(moved_piece(m))][to] & board_bb()))
+        && !(PseudoMoves[0][us][type_of(moved_piece(m))][to]
+             & (walling_rule() == DUCK ? var->boardBB : board_bb())))
         return false;
 
     // Illegal king passing move
@@ -1296,9 +1296,9 @@ bool Position::legal(Move m) const {
         Bitboard occupied = type_of(m) == DROP || type_of(m) == SWAP || type_of(m) == SHOT
                             ? pieces()
                             : pieces() ^ from;
-        if (walling_rule() == DUCK)
+        if (walling_rule() == DUCK && places_wall(m))
             occupied ^= st->wallSquares;
-        if (walling() || is_gating(m))
+        if ((type_of(m) == DROP ? places_wall(m) : walling()) || is_gating(m))
             occupied |= gating_square(m);
         if (type_of(m) == CASTLING)
         {
@@ -1486,7 +1486,7 @@ bool Position::legal(Move m) const {
 
     Bitboard occupied = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
     // The wall placed with the move can block attacks on the king
-    if (walling() && (!var->wallOrMove || from == to))
+    if (places_wall(m))
         occupied |= gating_square(m);
 
     // Flying general rule and bikjang
@@ -1555,7 +1555,9 @@ bool Position::pseudo_legal(const Move m) const {
                 || (two_boards() && allow_virtual_drop(us, type_of(pc))))
             && (drop_region(us, type_of(pc)) & ~pieces() & to)
             && (type_of(pc) == in_hand_piece_type(m)
-                || (drop_promoted() && type_of(pc) == promoted_piece_type(in_hand_piece_type(m))));
+                || (drop_promoted() && type_of(pc) == promoted_piece_type(in_hand_piece_type(m))))
+            && (!wall_after_drops()
+                || (board_bb() & walling_region(us) & ~(pieces() | to) & gating_square(m)));
 
     // Use a slower but simpler function for uncommon cases
     // yet we skip the legality check of MoveList<LEGAL>().
@@ -1791,10 +1793,10 @@ bool Position::gives_check(Move m) const {
     if (more_than_one(diagonal_lines() & (to | square<KING>(~sideToMove))))
     {
         PieceType pt       = type_of(moved_piece(m));
-        PieceType diagType = pt == WAZIR   ? FERS
-                           : pt == SOLDIER ? PAWN
-                           : pt == ROOK    ? BISHOP
-                                           : NO_PIECE_TYPE;
+        PieceType diagType = pt != KING && (diagonal_wazirs() & pt) ? FERS
+                           : pt == SOLDIER                          ? PAWN
+                           : pt == ROOK                             ? BISHOP
+                                                                    : NO_PIECE_TYPE;
         if (diagType
             && (attacks_bb(sideToMove, diagType, to, occupied) & square<KING>(~sideToMove)))
             return true;
@@ -2477,7 +2479,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 
     // Add gated wall square
     // if wallOrMove, only actually place the wall if they gave up their move
-    if (walling() && (!var->wallOrMove || (from == to)))
+    if (places_wall(m))
     {
         // Reset wall squares for duck walling
         if (walling_rule() == DUCK)

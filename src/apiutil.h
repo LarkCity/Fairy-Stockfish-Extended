@@ -368,7 +368,7 @@ inline const std::string move_to_san(Position& pos, Move m, Notation n) {
     }
 
     // Wall square
-    if (pos.walling())
+    if (type_of(m) == DROP ? pos.wall_after_drops() : pos.walling())
         san += "," + square(pos, gating_square(m), n);
 
     // Check and checkmate

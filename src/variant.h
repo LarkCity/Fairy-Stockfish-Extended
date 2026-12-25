@@ -114,9 +114,11 @@ struct Variant {
     WallingRule   wallingRule                  = NO_WALLING;
     Bitboard      wallingRegion[COLOR_NB]      = {AllSquares, AllSquares};
     bool          wallOrMove                   = false;
+    bool          wallAfterDrops               = true;
     bool          seirawanGating               = false;
     bool          cambodianMoves               = false;
     Bitboard      diagonalLines                = 0;
+    PieceSet      diagonalWazirs               = NO_PIECE_SET;  // derived
     bool          pass[COLOR_NB]               = {false, false};
     bool          passOnStalemate[COLOR_NB]    = {false, false};
     bool          makpongRule                  = false;

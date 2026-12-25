@@ -615,6 +615,9 @@ string UCI::move(const Position& pos, Move m) {
     // Shots are written like captures, unless the piece could also move there
     else if (is_ambiguous_shot(m))
         move += 'x';
+    // Swaps with enemy pieces always differ from captures
+    else if (is_enemy_swap(m))
+        move += '~';
 
     // Wall square
     if ((type_of(m) == DROP ? pos.wall_after_drops() : pos.walling()) && CurrentProtocol != XBOARD)

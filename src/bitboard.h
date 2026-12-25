@@ -490,15 +490,16 @@ inline RiderType pop_rider(RiderType* r) {
 /// They do not consider what is on the target square.
 
 struct ExtendedMoves {
-    Bitboard quiets   = 0;
-    Bitboard captures = 0;
-    Bitboard shots    = 0;  // captures without moving
-    Bitboard friends  = 0;  // captures of own pieces
-    Bitboard swaps    = 0;  // changing places with own pieces
+    Bitboard quiets     = 0;
+    Bitboard captures   = 0;
+    Bitboard shots      = 0;  // captures without moving
+    Bitboard friends    = 0;  // captures of own pieces
+    Bitboard swaps      = 0;  // changing places with own pieces
+    Bitboard enemySwaps = 0;  // changing places with enemy pieces
 
     ExtendedMoves operator|(const ExtendedMoves& m) const {
-        return {quiets | m.quiets, captures | m.captures, shots | m.shots, friends | m.friends,
-                swaps | m.swaps};
+        return {quiets | m.quiets,   captures | m.captures, shots | m.shots,
+                friends | m.friends, swaps | m.swaps,       enemySwaps | m.enemySwaps};
     }
 };
 

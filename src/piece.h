@@ -40,11 +40,12 @@ enum MoveModality {
 /// the previous one. Steps are pairs of files and ranks from the view of white.
 
 enum LegTarget {
-    TARGET_EMPTY  = 1,
-    TARGET_ENEMY  = 2,
-    TARGET_FRIEND = 4,  // captures own pieces
-    TARGET_SWAP   = 8,  // changes places with own pieces
-    TARGET_HURDLE = 16  // any piece, as a stop between two legs
+    TARGET_EMPTY      = 1,
+    TARGET_ENEMY      = 2,
+    TARGET_FRIEND     = 4,   // captures own pieces
+    TARGET_SWAP       = 8,   // changes places with own pieces
+    TARGET_HURDLE     = 16,  // any piece, as a stop between two legs
+    TARGET_ENEMY_SWAP = 32   // changes places with enemy pieces
 };
 
 enum RideType {
@@ -70,6 +71,7 @@ struct MoveLeg {
     bool                          shot        = false;    // captures without moving
     bool                          shotOverAll = false;    // shoots over any number of pieces
     RideType                      ride        = NO_RIDE;  // passes over own pieces
+    bool                          anywhere    = false;  // leaps to every square, without any steps
 };
 
 struct MovePattern {

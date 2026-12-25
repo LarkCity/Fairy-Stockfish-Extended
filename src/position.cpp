@@ -1289,6 +1289,13 @@ bool Position::legal(Move m) const {
             & type_of(piece_on(type_of(m) == EN_PASSANT ? capture_square(to) : to))))
         return false;
 
+    // An enemy piece that changes places attacks from its new square
+    auto swapped_attack = [&](Square target, Bitboard occupied) {
+        return is_enemy_swap(m)
+            && would_attack(~us, type_of(piece_on(to)), from, target, occupied,
+                            pieces(~us) ^ to ^ from);
+    };
+
     // Check for attacks to pseudo-royal pieces
     if (var->extinctionPseudoRoyal)
     {
@@ -1360,6 +1367,9 @@ bool Position::legal(Move m) const {
         // Self-explosions are illegal
         if (pseudoRoyals & ~occupied)
             return false;
+        Bitboard theirs = pieces(~us) & occupied & ~square_bb(kto);
+        if (is_enemy_swap(m))
+            theirs |= from;
         // Petrifiable pseudo-royals can't capture
         Bitboard attackerCandidatesTheirs = occupied & ~square_bb(kto);
         for (PieceSet ps = var->petrifyOnCaptureTypes & extinction_piece_types(); ps;)
@@ -1371,9 +1381,9 @@ bool Position::legal(Move m) const {
                 Square sr = pop_lsb(pseudoRoyals);
                 // Touching pseudo-royal pieces are immune
                 if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                    && (attackers_to(sr, occupied, ~us, pieces(JANGGI_CANNON),
-                                     pieces(~us) & occupied & ~square_bb(kto))
-                        & attackerCandidatesTheirs))
+                    && (attackers_to(sr, occupied, ~us, pieces(JANGGI_CANNON), theirs)
+                          & attackerCandidatesTheirs
+                        || swapped_attack(sr, occupied)))
                     return false;
             }
         // Look for duple check
@@ -1394,7 +1404,8 @@ bool Position::legal(Move m) const {
                 Square sr = pop_lsb(pseudoRoyalCandidates);
                 // Touching pseudo-royal pieces are immune
                 if (!(!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                      && (attackers_to(sr, occupied, ~us) & attackerCandidatesTheirs)))
+                      && ((attackers_to(sr, occupied, ~us) & attackerCandidatesTheirs)
+                          || swapped_attack(sr, occupied))))
                     allCheck = false;
             }
             if (allCheck)
@@ -1409,8 +1420,8 @@ bool Position::legal(Move m) const {
         return false;
 
     // Moves of extended notation where the piece remains on its square, or where the target
-    // is an own piece, have another occupancy than other moves.
-    if ((type_of(m) == SHOT || is_on_own_piece(m)) && count<KING>(us))
+    // stays on the board or is an own piece, have another occupancy than other moves.
+    if ((type_of(m) == SHOT || keeps_target(m)) && count<KING>(us))
     {
         Bitboard occupied = type_of(m) == SHOT ? pieces() ^ to
                           : type_of(m) == SWAP ? pieces()
@@ -1427,10 +1438,13 @@ bool Position::legal(Move m) const {
             return false;
         if (var->makpongRule && checkers() && ksq != square<KING>(us))
             return false;
-        Bitboard target = type_of(m) == SHOT ? square_bb(to) : Bitboard(0);
-        return !(
-          attackers_to(ksq, occupied, ~us, pieces(JANGGI_CANNON) & ~target, pieces(~us) & ~target)
-          & ~target);
+        Bitboard target = type_of(m) == SHOT || is_enemy_swap(m) ? square_bb(to) : Bitboard(0);
+        Bitboard theirs = pieces(~us) & ~target;
+        if (is_enemy_swap(m))
+            theirs |= from;
+        return !(attackers_to(ksq, occupied, ~us, pieces(JANGGI_CANNON) & ~target, theirs)
+                 & ~target)
+            && !swapped_attack(ksq, occupied);
     }
 
     // En passant captures are a tricky special case. Because they are rather
@@ -1667,6 +1681,25 @@ bool Position::pseudo_legal(const Move m) const {
 }
 
 
+/// Position::would_attack() tests whether a piece would attack a square from another one
+
+bool Position::would_attack(
+  Color c, PieceType pt, Square s, Square target, Bitboard occupied, Bitboard own) const {
+
+    if (!(board_bb(c, pt) & target))
+        return false;
+    if (extended_piece(pt))
+    {
+        const ExtendedMoves moves = extended_from(c, pt, s, occupied, own);
+        return bool((moves.captures | moves.shots) & target);
+    }
+    Bitboard b = attacks_bb(c, pt == KING ? king_type() : pt, s, occupied);
+    if (pt == SOLDIER && relative_rank(c, s, max_rank()) < var->soldierPromotionRank)
+        b &= file_bb(s);
+    return bool(b & target);
+}
+
+
 /// Position::gives_check() tests whether a pseudo-legal move gives a check
 
 bool Position::gives_check(Move m) const {
@@ -1692,8 +1725,8 @@ bool Position::gives_check(Move m) const {
                             pieces(JANGGI_CANNON) & remaining)
              & remaining & ~petrified;
     }
-    // and where the target is an own piece
-    if (is_on_own_piece(m))
+    // and where the target is an own piece, or stays on the board
+    if (keeps_target(m))
     {
         Square   ksq       = square<KING>(~sideToMove);
         Bitboard remaining = type_of(m) == SWAP ? pieces() : pieces() ^ from;
@@ -1701,25 +1734,16 @@ bool Position::gives_check(Move m) const {
         bool petrified =
           type_of(m) == FRIENDLY_CAPTURE && (var->petrifyOnCaptureTypes & type_of(moved_piece(m)));
         Bitboard own = pieces(sideToMove) & remaining & ~(petrified ? square_bb(to) : Bitboard(0));
+        if (is_enemy_swap(m))
+            own ^= square_bb(from) | to;
         // Attacks by one of the moved pieces
         auto attacks = [&](PieceType pt, Square s) {
-            if (!(board_bb(sideToMove, pt) & ksq))
-                return false;
-            if (extended_piece(pt))
-            {
-                const ExtendedMoves moves = extended_from(sideToMove, pt, s, remaining, own);
-                return bool((moves.captures | moves.shots) & ksq);
-            }
-            Bitboard b = attacks_bb(sideToMove, pt == KING ? king_type() : pt, s, remaining);
-            if (pt == SOLDIER
-                && relative_rank(sideToMove, s, max_rank()) < var->soldierPromotionRank)
-                b &= file_bb(s);
-            return bool(b & ksq);
+            return would_attack(sideToMove, pt, s, ksq, remaining, own);
         };
         return (attackers_to(ksq, remaining, sideToMove, pieces(JANGGI_CANNON), own) & remaining
                 & ~(square_bb(from) | to))
             || (!petrified && attacks(type_of(piece_on(from)), to))
-            || (type_of(m) == SWAP && attacks(type_of(piece_on(to)), from));
+            || (type_of(m) == SWAP && !is_enemy_swap(m) && attacks(type_of(piece_on(to)), from));
     }
 
     Bitboard occupied      = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
@@ -2368,7 +2392,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     {
         if (is_ok(from) && (gates(us) & from) && type_of(m) != SHOT)
             st->gatesBB[us] ^= from;
-        if (is_on_own_piece(m) && (gates(us) & to))
+        if (keeps_target(m) && (gates(us) & to))
             st->gatesBB[us] ^= to;
         if (type_of(m) == CASTLING && (gates(us) & to_sq(m)))
             st->gatesBB[us] ^= to_sq(m);

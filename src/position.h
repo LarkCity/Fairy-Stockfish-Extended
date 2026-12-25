@@ -300,7 +300,10 @@ class Position {
     bool     extended_piece(PieceType pt) const;
     PieceSet extended_pieces() const;
     ExtendedMoves
-             extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own) const;
+         extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own) const;
+    bool can_swap(PieceType pt, bool own, PieceType other) const;
+    bool would_attack(
+      Color c, PieceType pt, Square s, Square target, Bitboard occupied, Bitboard own) const;
     Bitboard slider_blockers(Bitboard sliders, Square s, Bitboard& pinners, Color c) const;
 
     // Properties of moves
@@ -1334,6 +1337,13 @@ Position::extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitb
     return moves;
 }
 
+/// Position::can_swap() tests whether a piece may change places with another type of piece
+
+inline bool Position::can_swap(PieceType pt, bool own, PieceType other) const {
+    const PieceSet types = (own ? var->swapOwnTypes : var->swapEnemyTypes)[pt];
+    return !types || (types & other);
+}
+
 /// Position::captures_from() is the subset of attacks_from() where the piece moves
 
 inline Bitboard Position::captures_from(Color c, PieceType pt, Square s) const {
@@ -1501,13 +1511,13 @@ inline bool Position::is_chess960() const { return chess960; }
 inline bool Position::capture_or_promotion(Move m) const {
     assert(is_ok(m));
     return type_of(m) == PROMOTION || type_of(m) == EN_PASSANT
-        || (type_of(m) != CASTLING && !is_on_own_piece(m) && !empty(to_sq(m)));
+        || (type_of(m) != CASTLING && !keeps_target(m) && !empty(to_sq(m)));
 }
 
 inline bool Position::capture(Move m) const {
     assert(is_ok(m));
     // Castling is encoded as "king captures rook"
-    return (!empty(to_sq(m)) && type_of(m) != CASTLING && !is_on_own_piece(m)
+    return (!empty(to_sq(m)) && type_of(m) != CASTLING && !keeps_target(m)
             && from_sq(m) != to_sq(m))
         || type_of(m) == EN_PASSANT;
 }

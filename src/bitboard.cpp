@@ -305,10 +305,19 @@ struct ExtendedTracer {
             moves.friends |= to;
         if (leg.targets & TARGET_SWAP)
             moves.swaps |= to;
+        if (leg.targets & TARGET_ENEMY_SWAP)
+            moves.enemySwaps |= to;
     }
 
     void follow(std::size_t index, int prev, Square from) {
-        const MoveLeg&    leg   = legs[index];
+        const MoveLeg& leg = legs[index];
+        if (leg.anywhere)
+        {
+            for (int f = 0; f <= extendedMaxFile; f++)
+                for (int r = 0; r <= extendedMaxRank; r++)
+                    finish(leg, make_square(File(f), Rank(r)));
+            return;
+        }
         const std::size_t count = index ? leg.turns[prev].size() : leg.steps.size();
         for (std::size_t i = 0; i < count; i++)
         {
@@ -408,6 +417,7 @@ ExtendedMoves trace_moves(Color     c,
     moves.shots &= others;
     moves.friends &= others;
     moves.swaps &= others;
+    moves.enemySwaps &= others;
     return moves;
 }
 

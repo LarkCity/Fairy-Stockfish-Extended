@@ -69,6 +69,8 @@ struct Variant {
     PieceSet    blastImmuneTypes                       = NO_PIECE_SET;
     PieceSet    mutuallyImmuneTypes                    = NO_PIECE_SET;
     PieceSet    cannotCaptureTypes[PIECE_TYPE_NB]      = {};
+    PieceSet    swapOwnTypes[PIECE_TYPE_NB]            = {};  // none for any piece
+    PieceSet    swapEnemyTypes[PIECE_TYPE_NB]          = {};
     PieceSet    petrifyOnCaptureTypes                  = NO_PIECE_SET;
     bool        petrifyBlastPieces                     = false;
     bool        doubleStep                             = true;

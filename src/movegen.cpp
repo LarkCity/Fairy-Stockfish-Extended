@@ -466,15 +466,19 @@ ExtMove* generate_special_moves(const Position& pos, ExtMove* moveList, PieceTyp
                 moveList =
                   make_move_and_gating<FRIENDLY_CAPTURE>(pos, moveList, Us, from, pop_lsb(b));
 
-            for (Bitboard b = moves.swaps & others; b;)
+            const Bitboard enemies =
+              pos.pieces(~Us) & pos.board_bb(Us, pt) & ~pos.pieces(KING) & ~pos.pseudo_royals();
+            for (Bitboard b = (moves.swaps & others) | (moves.enemySwaps & enemies); b;)
             {
                 const Square to = pop_lsb(b);
                 // The other piece has to be allowed on its new square, and able to leave it again
                 const PieceType other = type_of(pos.piece_on(to));
-                if ((pos.board_bb(Us, other) & from)
-                    && ((PseudoMoves[0][Us][other][from] | PseudoAttacks[Us][other][from])
+                const Color     owner = color_of(pos.piece_on(to));
+                if (pos.can_swap(pt, owner == Us, other) && (pos.board_bb(owner, other) & from)
+                    && ((PseudoMoves[0][owner][other][from] | PseudoAttacks[owner][other][from])
                         & pos.board_bb()))
-                    moveList = make_move_and_gating<SWAP>(pos, moveList, Us, from, to);
+                    moveList = make_move_and_gating<SWAP>(pos, moveList, Us, from, to,
+                                                          owner == Us ? NO_PIECE_TYPE : ENEMY_SWAP);
             }
         }
     }

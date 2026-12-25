@@ -249,7 +249,7 @@ enum MoveType : int {
     // Moves of pieces with extended Betza notation
     SHOT             = 8 << (2 * SQUARE_BITS),   // captures without moving
     FRIENDLY_CAPTURE = 9 << (2 * SQUARE_BITS),   // captures an own piece
-    SWAP             = 10 << (2 * SQUARE_BITS),  // changes places with an own piece
+    SWAP             = 10 << (2 * SQUARE_BITS),  // changes places with another piece
 };
 
 constexpr int MOVE_TYPE_BITS = 4;
@@ -1123,11 +1123,9 @@ inline bool is_gating(Move m) {
 
 inline bool is_pass(Move m) { return type_of(m) == SPECIAL && from_sq(m) == to_sq(m); }
 
-/// is_on_own_piece() tests for moves where the target square is occupied by an own piece,
-/// except for castling. They do not count as captures.
-constexpr bool is_on_own_piece(Move m) {
-    return type_of(m) == FRIENDLY_CAPTURE || type_of(m) == SWAP;
-}
+/// keeps_target() tests for moves onto an own piece, except for castling, and for swaps
+/// with a piece of either player. They do not count as captures.
+constexpr bool keeps_target(Move m) { return type_of(m) == FRIENDLY_CAPTURE || type_of(m) == SWAP; }
 
 /// is_ambiguous_shot() tests for shots of pieces that could also capture the same piece by
 /// moving, so that the notation has to tell them apart. The bits of the promotion type
@@ -1137,6 +1135,12 @@ constexpr PieceType AMBIGUOUS_SHOT = PAWN;
 inline bool is_ambiguous_shot(Move m) {
     return type_of(m) == SHOT && gating_type(m) == AMBIGUOUS_SHOT;
 }
+
+/// is_enemy_swap() tests for moves that change places with an enemy piece. The same bits mark
+/// them, as many pieces can capture on the same square.
+constexpr PieceType ENEMY_SWAP = PAWN;
+
+inline bool is_enemy_swap(Move m) { return type_of(m) == SWAP && gating_type(m) == ENEMY_SWAP; }
 
 constexpr Move make_move(Square from, Square to) { return Move((from << SQUARE_BITS) + to); }
 

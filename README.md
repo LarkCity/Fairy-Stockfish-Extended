@@ -15,8 +15,8 @@ The goal of the project is to create an engine supporting a large variety of che
 ## About this fork
 
 Fairy-Stockfish-Extended is the version of Fairy-Stockfish that LarkCity uses. It follows the original and adds more ways to define pieces of custom variants:
-- Extended Betza notation: moves with several legs, crooked and circular sliders, ranges, leaps of any size, and riding over own pieces.
-- Pieces that shoot, i.e., capture without moving, that capture own pieces, or that change places with them.
+- Extended Betza notation: moves with several legs, crooked and circular sliders, ranges, leaps of any size or to any square, and riding over own pieces.
+- Pieces that shoot, i.e., capture without moving, that capture own pieces, or that change places with other pieces of either player.
 - Limits on which pieces can capture each other, and separate regions for the initial moves of each piece.
 
 Everything is documented in [`src/variants.ini`](src/variants.ini). Existing variants and configurations keep working. Links and downloads below are those of the original project.

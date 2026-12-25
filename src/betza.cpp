@@ -38,8 +38,8 @@ namespace {
 const std::string VERTICAL   = "fbv";
 const std::string HORIZONTAL = "lrs";
 const std::string DIRECTIONS = "fbvlrsh";
-const std::string TARGETS    = "mcdu";
-const std::string MODIFIERS  = "mcdueipnfblrvshaxogjyzq";
+const std::string TARGETS    = "mcduw";
+const std::string MODIFIERS  = "mcduweipnfblrvshaxogjyzq";
 
 // The atoms in the form of the shorter and longer part of the leap
 const std::map<char, Step> ATOMS = {{'W', {0, 1}}, {'F', {1, 1}}, {'D', {0, 2}}, {'N', {1, 2}},
@@ -60,10 +60,11 @@ bool failed() { return !firstError.empty(); }
 struct LegSpec {
     std::string       mods;
     std::vector<Step> bases;
-    int               range = 1;
-    int               least = 0;      // the shortest distance of ranges like 3:6
-    bool              again = false;  // follows an "a"
-    bool              more  = false;  // precedes an "a"
+    int               range    = 1;
+    int               least    = 0;      // the shortest distance of ranges like 3:6
+    bool              again    = false;  // follows an "a"
+    bool              more     = false;  // precedes an "a"
+    bool              anywhere = false;  // the atom U, which has no steps
 
     bool has(char c) const { return mods.find(c) != std::string::npos; }
     bool has(const std::string& s) const { return mods.find(s) != std::string::npos; }
@@ -210,14 +211,19 @@ bool is_turn_allowed(Step prev, Step s, const std::string& letters, bool mixed) 
     return allowed;
 }
 
+// What can be on the last square of a leg
+int leg_targets(const LegSpec& spec) {
+    bool plain = !spec.has_any(TARGETS);
+    return (plain || spec.has('m') ? TARGET_EMPTY : 0) | (plain || spec.has('c') ? TARGET_ENEMY : 0)
+         | (spec.has('d') ? TARGET_FRIEND : 0) | (spec.has('u') ? TARGET_SWAP : 0)
+         | (spec.has('w') ? TARGET_ENEMY_SWAP : 0);
+}
+
 // Creates a single leg without anything that depends on other legs
 MoveLeg make_leg(Step base, const LegSpec& spec, bool mixed) {
     MoveLeg leg;
     leg.max     = spec.range;
-    bool plain  = !spec.has_any(TARGETS);
-    leg.targets = (plain || spec.has('m') ? TARGET_EMPTY : 0)
-                | (plain || spec.has('c') ? TARGET_ENEMY : 0) | (spec.has('d') ? TARGET_FRIEND : 0)
-                | (spec.has('u') ? TARGET_SWAP : 0);
+    leg.targets = leg_targets(spec);
     for (Step s : symmetric(base))
         if (is_allowed(s, base, spec.mods, mixed))
             leg.steps.push_back(s);
@@ -276,7 +282,7 @@ std::vector<Step> circle(Step first, bool clockwise) {
 std::vector<MovePattern> bent_patterns(const LegSpec& spec) {
     bool circular = spec.has('q');
     if (spec.has_any("xopngjyie") || spec.has('z') == circular || spec.least)
-        fail("modifiers z and q can only be combined with m, c, d, u and directions");
+        fail("modifiers z and q can only be combined with m, c, d, u, w and directions");
     LegSpec plain                     = spec;
     plain.mods                        = without(spec.mods, "zq");
     std::vector<MovePattern> patterns = {};
@@ -315,8 +321,8 @@ MoveLeg make_leg(const LegSpec& original, int index, int count, const MovePatter
         fail("modifier e is not supported in moves with several legs");
     if (spec.has('i') && index)
         fail("modifier i has to be in the first leg");
-    if (spec.has('u') && index < count - 1)
-        fail("modifier u is only supported in the last leg");
+    if (spec.has_any("uw") && index < count - 1)
+        fail("modifiers u and w are only supported in the last leg");
 
     // Stops on occupied squares
     bool hurdle =
@@ -480,10 +486,22 @@ void check_passes(const MovePattern& pattern) {
 std::vector<MovePattern> make_patterns(const std::vector<LegSpec>& specs) {
     if (specs.size() > MAX_LEGS)
         fail("too many legs");
+    for (const LegSpec& spec : specs)
+        if (spec.anywhere && (specs.size() > 1 || !without(spec.mods, "mcduwi").empty()))
+            fail("U can only be combined with m, c, d, u, w and i");
     if (failed())
         return {};
     const LegSpec&           first = specs[0];
     std::vector<MovePattern> patterns;
+    if (first.anywhere)
+    {
+        MovePattern p;
+        p.legs.emplace_back();
+        p.legs[0].anywhere = true;
+        p.legs[0].targets  = leg_targets(first);
+        p.initial          = first.has('i');
+        return {p};
+    }
     if (specs.size() == 1)
     {
         // Moves that are combined with shots, e.g., mxR for mRxR
@@ -617,6 +635,12 @@ class Parser {
             idx++;
             spec.bases = {Step(std::min(x, y), std::max(x, y))};
         }
+        else if (letter == 'U')
+        {
+            spec.anywhere = true;
+            if (isdigit((unsigned char) peek()) || peek() == ':' || peek() == 'U')
+                fail("U has no range, since it reaches every square");
+        }
         else if (contains("KQ", letter))
             spec.bases = {ATOMS.at('W'), ATOMS.at('F')};
         else if (contains("RB", letter))
@@ -674,7 +698,7 @@ class Parser {
 /// represented by the steps, sliders and hoppers of PieceInfo.
 
 bool is_extended_betza(const std::string& betza) {
-    if (betza.find_first_of("xojzqadyu-[(:") != std::string::npos
+    if (betza.find_first_of("Uxojzqadyuw-[(:") != std::string::npos
         || betza.find("pp") != std::string::npos)
         return true;
 

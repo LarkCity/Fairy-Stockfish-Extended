@@ -470,14 +470,14 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("blastOnCapture", v->blastOnCapture);
     parse_attribute("blastImmuneTypes", v->blastImmuneTypes, v->pieceToChar);
     parse_attribute("mutuallyImmuneTypes", v->mutuallyImmuneTypes, v->pieceToChar);
-    // pieces that can not capture each other
-    const auto& it_cannot_capture = config.find("cannotCaptureTypes");
-    if (it_cannot_capture != config.end())
-    {
+    // pieces that can not capture each other, or that can change places
+    auto parse_type_lists = [&](const std::string& key, PieceSet* target) {
+        const auto& it = config.find(key);
+        if (it == config.end())
+            return;
         std::string       symbol;
-        std::stringstream ss(it_cannot_capture->second);
-        for (PieceSet& types : v->cannotCaptureTypes)
-            types = NO_PIECE_SET;
+        std::stringstream ss(it->second);
+        std::fill(target, target + PIECE_TYPE_NB, NO_PIECE_SET);
         while (ss >> symbol && symbol != "-")
         {
             size_t idx   = v->pieceToChar.find(toupper(symbol[0]));
@@ -487,12 +487,15 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
                 size_t idx2 = v->pieceToChar.find(toupper(symbol[i]));
                 valid       = idx2 != std::string::npos;
                 if (valid)
-                    v->cannotCaptureTypes[idx] |= PieceType(idx2);
+                    target[idx] |= PieceType(idx2);
             }
             if (DoCheck && !valid)
-                std::cerr << "cannotCaptureTypes - Invalid entry: " << symbol << std::endl;
+                std::cerr << key << " - Invalid entry: " << symbol << std::endl;
         }
-    }
+    };
+    parse_type_lists("cannotCaptureTypes", v->cannotCaptureTypes);
+    parse_type_lists("swapOwnTypes", v->swapOwnTypes);
+    parse_type_lists("swapEnemyTypes", v->swapEnemyTypes);
     parse_attribute("petrifyOnCaptureTypes", v->petrifyOnCaptureTypes, v->pieceToChar);
     parse_attribute("petrifyBlastPieces", v->petrifyBlastPieces);
     parse_attribute("doubleStep", v->doubleStep);
@@ -723,18 +726,18 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
         for (const auto& pattern : parse_extended_betza(v->customPiece[movePt - CUSTOM_PIECES]))
         {
             const MoveLeg& last = pattern.legs.back();
-            const bool     own  = last.targets & (TARGET_FRIEND | TARGET_SWAP);
+            const bool     own  = last.targets & (TARGET_FRIEND | TARGET_SWAP | TARGET_ENEMY_SWAP);
             flipsWrong |= own || last.shot;
             ownMoves |= own;
         }
     }
     if (flipsWrong && v->flipEnclosedPieces)
         errors.push_back(
-          "Shots and moves onto own pieces are incompatible with flipEnclosedPieces.");
+          "Shots, swaps, and moves onto own pieces are incompatible with flipEnclosedPieces.");
     if (ownMoves
         && (v->diagonalLines || v->twoBoards || (v->pieceTypes & piece_set(JANGGI_CANNON))))
         errors.push_back(
-          "Moves onto own pieces are incompatible with diagonalLines, twoBoards and janggiCannon.");
+          "Swaps and moves onto own pieces are incompatible with diagonalLines, twoBoards and janggiCannon.");
 
     // Drops can only have walls that don't depend on how a piece moved
     if (v->pieceDrops && v->wallAfterDrops

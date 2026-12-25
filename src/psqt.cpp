@@ -391,6 +391,15 @@ Value extended_piece_value(Phase phase, PieceType pt) {
 #endif
         return b;
     };
+    // Moving to any square is not worth much more than moving to many of them, while the
+    // threat to capture any piece can not be avoided.
+    bool moves = false, captures = false;
+    for (const MovePattern& p : pieceMap.find(pt)->second->patterns)
+        if (p.legs[0].anywhere && !p.initial)
+        {
+            moves |= bool(p.legs[0].targets & TARGET_EMPTY);
+            captures |= bool(p.legs[0].targets & TARGET_ENEMY);
+        }
     double v0 = 0;
     int    n  = 0;
     for (int i = 0; i < SAMPLES; i++)
@@ -400,9 +409,10 @@ Value extended_piece_value(Phase phase, PieceType pt) {
             for (Rank r = RANK_1; r <= pieceMap.maxRank; ++r, n++)
             {
                 const ExtendedMoves m = extended_moves(WHITE, pt, make_square(f, r), occupied, own);
-                v0 += 85 * popcount(m.captures) + 110 * popcount(m.shots)
-                    + (phase == MG ? 40 : 45) * popcount(m.quiets) + 5 * popcount(m.friends)
-                    + 5 * popcount(m.swaps);
+                const int quiets  = moves ? std::min(popcount(m.quiets), 16) : popcount(m.quiets);
+                const int attacks = captures ? 24 : popcount(m.captures);
+                v0 += 85 * attacks + 110 * popcount(m.shots) + (phase == MG ? 40 : 45) * quiets
+                    + 5 * popcount(m.friends) + 5 * popcount(m.swaps) + 20 * popcount(m.enemySwaps);
             }
     }
     v0 /= n;

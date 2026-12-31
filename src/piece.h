@@ -104,8 +104,11 @@ struct PieceMap: public std::map<PieceType, const PieceInfo*> {
     void add(PieceType pt, const PieceInfo* v);
     void clear_all();
 
-    File maxFile = FILE_MAX;
-    Rank maxRank = RANK_MAX;
+    File     maxFile        = FILE_MAX;
+    Rank     maxRank        = RANK_MAX;
+    bool     wrapFiles      = false;
+    bool     wrapRanks      = false;
+    Bitboard removedSquares = 0;
 };
 
 extern PieceMap pieceMap;

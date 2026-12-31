@@ -223,6 +223,15 @@ lame_leaper_attack(const std::map<Direction, int>& directions, Square s, Bitboar
 /// from the given square. If the step is off the board, returns empty bitboard.
 
 inline Bitboard safe_destination(Square s, int step) {
+    // Around the edge, only pawns are here, which step to the next file
+    if (pieceMap.wrapFiles && std::abs(step) != NORTH)
+    {
+        const int    up   = step > 0 ? NORTH : SOUTH;
+        const int    file = file_of(s) + step - up;
+        const Square to =
+          Square(s - file_of(s) + up + (file + pieceMap.maxFile + 1) % (pieceMap.maxFile + 1));
+        return is_ok(to) && std::abs(step - up) == 1 ? square_bb(to) : Bitboard(0);
+    }
     Square to = Square(s + step);
     return is_ok(to) && distance(s, to) <= 3 ? square_bb(to) : Bitboard(0);
 }
@@ -251,6 +260,10 @@ namespace {
 
 const std::vector<MovePattern>* extendedPatterns[PIECE_TYPE_NB];
 int                             extendedMaxFile, extendedMaxRank;
+bool                            wrapFiles, wrapRanks;
+Bitboard                        removedSquares;
+
+int wrapped(int n, int size) { return ((n % size) + size) % size; }
 
 // ExtendedTracer follows the moves of a pattern. If the occupancy is ignored, it finds
 // the squares that can be reached with any occupancy.
@@ -267,6 +280,10 @@ struct ExtendedTracer {
     static bool advance(int& file, int& rank, const Step& s, int sign) {
         file += sign * s.first;
         rank += sign * s.second;
+        if (wrapFiles)
+            file = wrapped(file, extendedMaxFile + 1);
+        if (wrapRanks)
+            rank = wrapped(rank, extendedMaxRank + 1);
         return file >= 0 && file <= extendedMaxFile && rank >= 0 && rank <= extendedMaxRank;
     }
 
@@ -288,7 +305,8 @@ struct ExtendedTracer {
             advance(file, rank, i <= std::abs(x - y) ? straight : diagonal, sign);
             path |= make_square(File(file), Rank(rank));
         }
-        return leg.lame ? !(path & occupied) : bool(path & occupied);
+        return leg.lame ? !(path & (occupied | removedSquares))
+                        : bool(path & occupied & ~removedSquares);
     }
 
     void finish(const MoveLeg& leg, Square to) {
@@ -337,8 +355,11 @@ struct ExtendedTracer {
                              leg.cycle.empty() ? step : leg.cycle[(n - 1) % leg.cycle.size()],
                              sign))
                     break;
-                const Square to      = make_square(File(file), Rank(rank));
-                const bool   blocked = !anyOccupancy && (occupied & to);
+                const Square to = make_square(File(file), Rank(rank));
+                // Lines end at missing squares, and where they began
+                if (((wrapFiles || wrapRanks) && to == from) || (removedSquares & to))
+                    break;
+                const bool blocked = !anyOccupancy && (occupied & to);
                 // Shots can also hit what they pass
                 if (leg.shot)
                 {
@@ -443,6 +464,9 @@ void Bitboards::init_pieces() {
 
     extendedMaxFile = pieceMap.maxFile;
     extendedMaxRank = pieceMap.maxRank;
+    wrapFiles       = pieceMap.wrapFiles;
+    wrapRanks       = pieceMap.wrapRanks;
+    removedSquares  = pieceMap.removedSquares;
 
     for (PieceType pt = PAWN; pt <= KING; ++pt)
     {

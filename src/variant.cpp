@@ -2046,6 +2046,10 @@ Variant* Variant::conclude() {
     fastLegal = kingType == KING && !restrictedMobility && !cambodianMoves && !diagonalLines
              && !flyingGeneral && !blastOnCapture && wallingRule == NO_WALLING;
 
+    // Lines around the edge and squares that are no hurdles need the slower generic code
+    if (wrapFiles || wrapRanks || removedSquares)
+        fastAttacks = fastAttacks2 = fastAttacksXiangqi = fastAttacksJanggi = fastLegal = false;
+
     // Initialize calculated NNUE properties
     nnueKing = pieceTypes & KING                                              ? KING
              : extinctionPieceCount == 0 && (extinctionPieceTypes & COMMONER) ? COMMONER

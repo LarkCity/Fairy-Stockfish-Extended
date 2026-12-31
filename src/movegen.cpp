@@ -115,8 +115,8 @@ ExtMove* make_move_and_wall(const Position& pos,
     return moveList;
 }
 
-template<Color c, GenType Type, Direction D>
-ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square to) {
+template<Color c, GenType Type>
+ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square from, Square to) {
 
     if (Type == CAPTURES || Type == EVASIONS || Type == NON_EVASIONS)
     {
@@ -124,16 +124,21 @@ ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square to) {
         {
             PieceType pt = pop_msb(promotions);
             if (!pos.promotion_limit(pt) || pos.promotion_limit(pt) > pos.count(c, pt))
-                moveList = make_move_and_gating<PROMOTION>(pos, moveList, pos.side_to_move(),
-                                                           to - D, to, pt);
+                moveList =
+                  make_move_and_gating<PROMOTION>(pos, moveList, pos.side_to_move(), from, to, pt);
         }
         PieceType pt = pos.promoted_piece_type(PAWN);
         if (pt && !(pos.piece_promotion_on_capture() && pos.empty(to)))
             moveList =
-              make_move_and_gating<PIECE_PROMOTION>(pos, moveList, pos.side_to_move(), to - D, to);
+              make_move_and_gating<PIECE_PROMOTION>(pos, moveList, pos.side_to_move(), from, to);
     }
 
     return moveList;
+}
+
+template<Color c, GenType Type, Direction D>
+ExtMove* make_promotions(const Position& pos, ExtMove* moveList, Square to) {
+    return make_promotions<c, Type>(pos, moveList, to - D, to);
 }
 
 // Drops, each with every square where the wall can go in variants with walls
@@ -307,6 +312,23 @@ ExtMove* generate_pawn_moves(const Position& pos, ExtMove* moveList, Bitboard ta
     // Standard and en passant captures
     if (Type == CAPTURES || Type == EVASIONS || Type == NON_EVASIONS)
     {
+        // Captures around the edge of the board
+        if (pos.wrap_files())
+            for (Bitboard edge = pawns & (FileABB | file_bb(pos.max_file())); edge;)
+            {
+                Square from = pop_lsb(edge);
+                for (Bitboard b = pawn_attacks_bb(Us, from) & capturable & target; b;)
+                {
+                    Square to = pop_lsb(b);
+                    if (distance<File>(from, to) == 1)
+                        continue;  // see below
+                    if (standardPromotionZone & to)
+                        moveList = make_promotions<Us, Type>(pos, moveList, from, to);
+                    if (!(standardPromotionZone & to) || !pos.mandatory_pawn_promotion())
+                        moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, from, to);
+                }
+            }
+
         while (brc)
         {
             Square to = pop_lsb(brc);

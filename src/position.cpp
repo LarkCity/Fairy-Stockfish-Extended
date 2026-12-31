@@ -283,6 +283,9 @@ Position& Position::set(
 
     var = v;
 
+    // Missing squares are walls, also if the FEN does not say so
+    st->wallSquares = byTypeBB[ALL_PIECES] = var->removedSquares & var->boardBB;
+
     ss >> std::noskipws;
 
     Rank   r  = max_rank();
@@ -2508,11 +2511,11 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         // Reset wall squares for duck walling
         if (walling_rule() == DUCK)
         {
-            Bitboard b = st->previous->wallSquares;
+            Bitboard b = st->previous->wallSquares & ~var->removedSquares;
             byTypeBB[ALL_PIECES] ^= b;
             while (b)
                 k ^= Zobrist::wall[pop_lsb(b)];
-            st->wallSquares = 0;
+            st->wallSquares &= var->removedSquares;
         }
         st->wallSquares |= gating_square(m);
         byTypeBB[ALL_PIECES] |= gating_square(m);

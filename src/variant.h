@@ -117,6 +117,9 @@ struct Variant {
     Bitboard      wallingRegion[COLOR_NB]      = {AllSquares, AllSquares};
     bool          wallOrMove                   = false;
     bool          wallAfterDrops               = true;
+    bool          wrapFiles                    = false;
+    bool          wrapRanks                    = false;
+    Bitboard      removedSquares               = 0;
     bool          seirawanGating               = false;
     bool          cambodianMoves               = false;
     Bitboard      diagonalLines                = 0;

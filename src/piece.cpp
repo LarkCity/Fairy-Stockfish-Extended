@@ -198,10 +198,66 @@ PieceInfo* janggi_elephant_piece() {
 }
 }
 
+namespace {
+
+// steps_to_patterns() describes the moves of any piece like extended Betza notation, for
+// boards where the tables of attacks do not work.
+std::vector<MovePattern> steps_to_patterns(const PieceInfo& p) {
+    std::vector<MovePattern> patterns;
+    enum Kind {
+        STEP,
+        SLIDER,
+        HOPPER
+    };
+    auto add = [&](const std::map<Direction, int>& moves, Kind kind, bool initial, int targets) {
+        for (auto const& [d, limit] : moves)
+        {
+            const int file = (d + 4 * NORTH + NORTH / 2) % NORTH - NORTH / 2;
+            MoveLeg   leg;
+            leg.steps   = {Step(file, (d - file) / NORTH)};
+            leg.targets = targets;
+            if (kind == STEP)
+                leg.lame = limit;
+            else if (kind == HOPPER && limit == 1)
+            {
+                leg.max         = 0;
+                leg.grasshopper = true;
+            }
+            else
+                leg.max = limit;
+            leg.hopper = kind == HOPPER;
+            patterns.push_back({{leg}, initial});
+        }
+    };
+    for (bool initial : {false, true})
+        for (auto modality : {MODALITY_QUIET, MODALITY_CAPTURE})
+        {
+            const int targets = modality == MODALITY_CAPTURE ? TARGET_ENEMY : TARGET_EMPTY;
+            add(p.steps[initial][modality], STEP, initial, targets);
+            add(p.slider[initial][modality], SLIDER, initial, targets);
+            add(p.hopper[initial][modality], HOPPER, initial, targets);
+        }
+    return patterns;
+}
+
+// Pieces that jump over others could take missing squares for these.
+bool is_hopper(const PieceInfo& p) {
+    for (const auto& modalities : p.hopper)
+        for (const auto& moves : modalities)
+            if (!moves.empty())
+                return true;
+    return false;
+}
+
+}
+
 void PieceMap::init(const Variant* v) {
     clear_all();
-    maxFile = v ? v->maxFile : FILE_MAX;
-    maxRank = v ? v->maxRank : RANK_MAX;
+    wrapFiles      = v && v->wrapFiles;
+    wrapRanks      = v && v->wrapRanks;
+    removedSquares = v ? v->removedSquares : Bitboard(0);
+    maxFile        = v ? v->maxFile : FILE_MAX;
+    maxRank        = v ? v->maxRank : RANK_MAX;
     add(PAWN, from_betza("fmWfceF", "pawn"));
     add(KNIGHT, from_betza("N", "knight"));
     add(BISHOP, from_betza("B", "bishop"));
@@ -242,6 +298,16 @@ void PieceMap::init(const Variant* v) {
     // Add custom pieces
     for (PieceType pt = CUSTOM_PIECES; pt <= CUSTOM_PIECES_END; ++pt)
         add(pt, from_betza(v != nullptr ? v->customPiece[pt - CUSTOM_PIECES] : "", ""));
+    // Pawns have a move generation of their own
+    for (auto& [pt, p] : *this)
+        if (pt != PAWN && p->patterns.empty()
+            && (wrapFiles || wrapRanks || (removedSquares && is_hopper(*p))))
+        {
+            PieceInfo* traced = new PieceInfo(*p);
+            traced->patterns  = steps_to_patterns(*p);
+            delete p;
+            p = traced;
+        }
 }
 
 void PieceMap::add(PieceType pt, const PieceInfo* p) {

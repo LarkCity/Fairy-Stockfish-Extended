@@ -199,6 +199,7 @@ class Position {
     WallingRule        walling_rule() const;
     bool               wall_or_move() const;
     bool               wall_after_drops() const;
+    bool               wrap_files() const;
     bool               places_wall(Move m) const;
     Bitboard           walling_region(Color c) const;
     bool               seirawan_gating() const;
@@ -894,6 +895,11 @@ inline bool Position::wall_or_move() const {
     return var->wallOrMove;
 }
 
+inline bool Position::wrap_files() const {
+    assert(var != nullptr);
+    return var->wrapFiles;
+}
+
 inline bool Position::wall_after_drops() const {
     assert(var != nullptr);
     return walling() && var->wallAfterDrops;
@@ -1334,6 +1340,12 @@ Position::extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitb
     ExtendedMoves moves  = extended_moves(c, movePt, s, occupied, own);
     if (initial_region(c, pt) & s)
         moves = moves | extended_moves(c, movePt, s, occupied, own, true);
+    // Xiangqi soldier
+    if (pt == SOLDIER && !(promoted_soldiers(c) & s))
+    {
+        moves.quiets &= file_bb(s);
+        moves.captures &= file_bb(s);
+    }
     return moves;
 }
 

@@ -24,7 +24,9 @@
 #include <tuple>
 
 #include "bitboard.h"
-#include "magic.h"
+#ifndef HUGEBOARDS
+    #include "magic.h"
+#endif
 #include "misc.h"
 #include "piece.h"
 
@@ -49,6 +51,11 @@ RiderType MoveRiderTypes[2][PIECE_TYPE_NB];
 
 bool JoinedBoard;
 
+#ifdef HUGEBOARDS
+Bitboard  RayBB[RAY_NB][SQUARE_NB];
+bool      RayUp[RAY_NB];
+LameLeaps LameLeapsOf[4][SQUARE_NB];
+#else
 Magic RookMagicsH[SQUARE_NB];
 Magic RookMagicsV[SQUARE_NB];
 Magic BishopMagics[SQUARE_NB];
@@ -68,12 +75,14 @@ Magic* magics[] = {BishopMagics,         RookMagicsH,       RookMagicsV,      Ca
                    CannonMagicsV,        LameDabbabaMagics, HorseMagics,      ElephantMagics,
                    JanggiElephantMagics, CannonDiagMagics,  NightriderMagics, GrasshopperMagicsH,
                    GrasshopperMagicsV,   GrasshopperMagicsD};
+#endif
 
 namespace {
 
-// Some magics need to be split in order to reduce memory consumption.
-// Otherwise on a 12x10 board they can be >100 MB.
-#ifdef LARGEBOARDS
+#ifndef HUGEBOARDS
+    // Some magics need to be split in order to reduce memory consumption.
+    // Otherwise on a 12x10 board they can be >100 MB.
+    #ifdef LARGEBOARDS
 Bitboard RookTableH[0x11800];           // To store horizontal rook attacks
 Bitboard RookTableV[0x4800];            // To store vertical rook attacks
 Bitboard BishopTable[0x33C00];          // To store bishop attacks
@@ -88,7 +97,7 @@ Bitboard NightriderTable[0x70200];      // To store nightrider attacks
 Bitboard GrasshopperTableH[0x11800];    // To store horizontal grasshopper attacks
 Bitboard GrasshopperTableV[0x4800];     // To store vertical grasshopper attacks
 Bitboard GrasshopperTableD[0x33C00];    // To store diagonal grasshopper attacks
-#else
+    #else
 Bitboard RookTableH[0xA00];            // To store horizontal rook attacks
 Bitboard RookTableV[0xA00];            // To store vertical rook attacks
 Bitboard BishopTable[0x1480];          // To store bishop attacks
@@ -103,6 +112,7 @@ Bitboard NightriderTable[0x1840];      // To store nightrider attacks
 Bitboard GrasshopperTableH[0xA00];     // To store horizontal grasshopper attacks
 Bitboard GrasshopperTableV[0xA00];     // To store vertical grasshopper attacks
 Bitboard GrasshopperTableD[0x1480];    // To store diagonal grasshopper attacks
+    #endif
 #endif
 
 // Rider directions
@@ -133,14 +143,16 @@ enum MovementType {
     HOPPER_RANGE
 };
 
+#ifndef HUGEBOARDS
 template<MovementType MT>
-#ifdef PRECOMPUTED_MAGICS
+    #ifdef PRECOMPUTED_MAGICS
 void init_magics(Bitboard                        table[],
                  Magic                           magics[],
                  const std::map<Direction, int>& directions,
                  const Bitboard                  magicsInit[]);
-#else
+    #else
 void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int>& directions);
+    #endif
 #endif
 
 template<MovementType MT>
@@ -204,6 +216,38 @@ Bitboard lame_leaper_path(Direction d, Square s) {
     return b;
 }
 
+#ifdef HUGEBOARDS
+// init_rays() finds where the pieces look on boards that are too large for magics
+void init_rays() {
+    const std::map<Direction, int>* groups[] = {&RookDirectionsV, &RookDirectionsH,
+                                                &BishopDirections, &HorseDirections};
+    int                             ray      = 0;
+    for (const auto* group : groups)
+        for (const auto& [d, _] : *group)
+        {
+            RayUp[ray] = d > 0;
+            for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+                RayBB[ray][s] = sliding_attack<RIDER>({{d, 0}}, s, 0);
+            ray++;
+        }
+    assert(ray == RAY_NB);
+
+    const std::map<Direction, int>* leaps[] = {&LameDabbabaDirections, &HorseDirections,
+                                               &ElephantDirections, &JanggiElephantDirections};
+    for (int kind = 0; kind < 4; kind++)
+        for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+            for (const auto& [d, _] : *leaps[kind])
+            {
+                const Square to = s + d;
+                if (!is_ok(to) || distance(s, to) >= 4)
+                    continue;
+                LameLeaps& l   = LameLeapsOf[kind][s];
+                l.to[l.size]   = square_bb(to);
+                l.path[l.size] = lame_leaper_path(d, s);
+                l.size++;
+            }
+}
+#else
 Bitboard lame_leaper_path(const std::map<Direction, int>& directions, Square s) {
     Bitboard b = 0;
     for (const auto& i : directions)
@@ -222,6 +266,7 @@ lame_leaper_attack(const std::map<Direction, int>& directions, Square s, Bitboar
     }
     return b;
 }
+#endif
 
 }
 
@@ -248,16 +293,21 @@ inline Bitboard safe_destination(Square s, int step) {
 
 std::string Bitboards::pretty(Bitboard b) {
 
-    std::string s = "+---+---+---+---+---+---+---+---+---+---+---+---+\n";
+    std::string edge = "+";
+    for (File f = FILE_A; f <= FILE_MAX; ++f)
+        edge += "---+";
+    std::string s = edge + "\n";
 
     for (Rank r = RANK_MAX; r >= RANK_1; --r)
     {
         for (File f = FILE_A; f <= FILE_MAX; ++f)
             s += b & make_square(f, r) ? "| X " : "|   ";
 
-        s += "| " + std::to_string(1 + r) + "\n+---+---+---+---+---+---+---+---+---+---+---+---+\n";
+        s += "| " + std::to_string(1 + r) + "\n" + edge + "\n";
     }
-    s += "  a   b   c   d   e   f   g   h   i   j   k   l\n";
+    for (File f = FILE_A; f <= FILE_MAX; ++f)
+        s += std::string(f ? "   " : "  ") + char('a' + f);
+    s += "\n";
 
     return s;
 }
@@ -1006,7 +1056,9 @@ void Bitboards::init() {
 
     init_distances();
 
-#ifdef PRECOMPUTED_MAGICS
+#ifdef HUGEBOARDS
+    init_rays();
+#elif defined(PRECOMPUTED_MAGICS)
     init_magics<RIDER>(RookTableH, RookMagicsH, RookDirectionsH, RookMagicHInit);
     init_magics<RIDER>(RookTableV, RookMagicsV, RookDirectionsV, RookMagicVInit);
     init_magics<RIDER>(BishopTable, BishopMagics, BishopDirections, BishopMagicInit);
@@ -1062,6 +1114,7 @@ void Bitboards::init() {
     }
 }
 
+#ifndef HUGEBOARDS
 namespace {
 
 // init_magics() computes all rook and bishop attacks at startup. Magic
@@ -1070,25 +1123,25 @@ namespace {
 // called "fancy" approach.
 
 template<MovementType MT>
-#ifdef PRECOMPUTED_MAGICS
+    #ifdef PRECOMPUTED_MAGICS
 void init_magics(Bitboard                        table[],
                  Magic                           magics[],
                  const std::map<Direction, int>& directions,
                  const Bitboard                  magicsInit[]) {
-#else
+    #else
 void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int>& directions) {
-#endif
+    #endif
 
     // Optimal PRNG seeds to pick the correct magics in the shortest time
-#ifndef PRECOMPUTED_MAGICS
-    #ifdef LARGEBOARDS
+    #ifndef PRECOMPUTED_MAGICS
+        #ifdef LARGEBOARDS
     int seeds[][RANK_NB] = {{734, 10316, 55013, 32803, 12281, 15100, 16645, 255, 346, 89123},
                             {734, 10316, 55013, 32803, 12281, 15100, 16645, 255, 346, 89123}};
-    #else
+        #else
     int seeds[][RANK_NB] = {{8977, 44560, 54343, 38998, 5731, 95205, 104912, 17020},
                             {728, 10316, 55013, 32803, 12281, 15100, 16645, 255}};
+        #endif
     #endif
-#endif
 
     Bitboard* occupancy = new Bitboard[1 << (FILE_NB + RANK_NB - 4)];
     Bitboard* reference = new Bitboard[1 << (FILE_NB + RANK_NB - 4)];
@@ -1113,11 +1166,11 @@ void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int
                   : sliding_attack < MT == HOPPER ? HOPPER_RANGE
                                                   : MT > (directions, s, 0))
                & ~edges;
-#ifdef LARGEBOARDS
+    #ifdef LARGEBOARDS
         m.shift = 128 - popcount(m.mask);
-#else
+    #else
         m.shift = (Is64Bit ? 64 : 32) - popcount(m.mask);
-#endif
+    #endif
 
         // Set the offset for the attacks table of the square. We have individual
         // table sizes for each square with "Fancy Magic Bitboards".
@@ -1142,9 +1195,9 @@ void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int
         if (HasPext)
             continue;
 
-#ifndef PRECOMPUTED_MAGICS
+    #ifndef PRECOMPUTED_MAGICS
         PRNG rng(seeds[Is64Bit][rank_of(s)]);
-#endif
+    #endif
 
         // Find a magic for square 's' picking up an (almost) random number
         // until we find the one that passes the verification test.
@@ -1152,15 +1205,15 @@ void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int
         {
             for (m.magic = 0; popcount((m.magic * m.mask) >> (SQUARE_NB - FILE_NB)) < FILE_NB - 2;)
             {
-#ifdef LARGEBOARDS
-    #ifdef PRECOMPUTED_MAGICS
+    #ifdef LARGEBOARDS
+        #ifdef PRECOMPUTED_MAGICS
                 m.magic = magicsInit[s];
-    #else
+        #else
                 m.magic = (rng.sparse_rand<Bitboard>() << 64) ^ rng.sparse_rand<Bitboard>();
-    #endif
-#else
+        #endif
+    #else
                 m.magic = rng.sparse_rand<Bitboard>();
-#endif
+    #endif
             }
 
             // A good magic must map every possible occupancy to an index that
@@ -1189,5 +1242,6 @@ void init_magics(Bitboard table[], Magic magics[], const std::map<Direction, int
     delete[] epoch;
 }
 }
+#endif
 
 }  // namespace Stockfish

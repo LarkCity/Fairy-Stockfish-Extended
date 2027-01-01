@@ -389,6 +389,10 @@ Value extended_piece_value(Phase phase, PieceType pt) {
 #ifdef LARGEBOARDS
         b = (b << 64) | Bitboard(rng.rand<uint64_t>());
 #endif
+#ifdef HUGEBOARDS
+        for (int i = 0; i < 2; i++)
+            b = (b << 64) | Bitboard(rng.rand<uint64_t>());
+#endif
         return b;
     };
     // Moving to any square is not worth much more than moving to many of them, while the

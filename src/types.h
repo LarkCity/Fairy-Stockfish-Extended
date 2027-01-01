@@ -112,7 +112,92 @@ constexpr bool Is64Bit = false;
     #endif
 
 typedef uint64_t Key;
-    #ifdef LARGEBOARDS
+    #ifdef HUGEBOARDS
+/// With up to 256 squares, a bitboard has four words, the one for the first squares first
+struct Bitboard {
+    uint64_t word[4];
+
+    constexpr Bitboard() :
+        word{0, 0, 0, 0} {}
+    constexpr Bitboard(uint64_t i) :
+        word{i, 0, 0, 0} {}
+    constexpr Bitboard(uint64_t a, uint64_t b, uint64_t c, uint64_t d) :
+        word{a, b, c, d} {}
+
+    constexpr operator bool() const { return word[0] | word[1] | word[2] | word[3]; }
+
+    constexpr operator long long unsigned() const { return word[0]; }
+
+    constexpr operator unsigned() const { return word[0]; }
+
+    constexpr Bitboard operator<<(const unsigned int bits) const {
+        const unsigned n = bits / 64, k = bits % 64;
+        Bitboard       b;
+        for (unsigned i = n; i < 4; i++)
+            b.word[i] = word[i - n] << k | (k && i > n ? word[i - n - 1] >> (64 - k) : uint64_t(0));
+        return b;
+    }
+
+    constexpr Bitboard operator>>(const unsigned int bits) const {
+        const unsigned n = bits / 64, k = bits % 64;
+        Bitboard       b;
+        for (unsigned i = 0; i + n < 4; i++)
+            b.word[i] =
+              word[i + n] >> k | (k && i + n < 3 ? word[i + n + 1] << (64 - k) : uint64_t(0));
+        return b;
+    }
+
+    constexpr Bitboard operator<<(const int bits) const { return *this << unsigned(bits); }
+
+    constexpr Bitboard operator>>(const int bits) const { return *this >> unsigned(bits); }
+
+    constexpr bool operator==(const Bitboard& x) const {
+        return !((word[0] ^ x.word[0]) | (word[1] ^ x.word[1]) | (word[2] ^ x.word[2])
+                 | (word[3] ^ x.word[3]));
+    }
+
+    constexpr bool operator!=(const Bitboard& x) const { return !(*this == x); }
+
+    constexpr Bitboard operator~() const {
+        return Bitboard(~word[0], ~word[1], ~word[2], ~word[3]);
+    }
+
+    constexpr Bitboard operator|(const Bitboard& x) const {
+        return Bitboard(word[0] | x.word[0], word[1] | x.word[1], word[2] | x.word[2],
+                        word[3] | x.word[3]);
+    }
+
+    constexpr Bitboard operator&(const Bitboard& x) const {
+        return Bitboard(word[0] & x.word[0], word[1] & x.word[1], word[2] & x.word[2],
+                        word[3] & x.word[3]);
+    }
+
+    constexpr Bitboard operator^(const Bitboard& x) const {
+        return Bitboard(word[0] ^ x.word[0], word[1] ^ x.word[1], word[2] ^ x.word[2],
+                        word[3] ^ x.word[3]);
+    }
+
+    constexpr Bitboard operator-(const Bitboard& x) const {
+        Bitboard b;
+        bool     borrow = false;
+        for (int i = 0; i < 4; i++)
+        {
+            b.word[i] = word[i] - x.word[i] - borrow;
+            borrow    = word[i] < x.word[i] || (borrow && word[i] == x.word[i]);
+        }
+        return b;
+    }
+
+    constexpr Bitboard operator-(const int x) const { return *this - Bitboard(x); }
+
+    constexpr Bitboard operator-() const { return Bitboard() - *this; }
+
+    inline Bitboard& operator|=(const Bitboard& x) { return *this = *this | x; }
+    inline Bitboard& operator&=(const Bitboard& x) { return *this = *this & x; }
+    inline Bitboard& operator^=(const Bitboard& x) { return *this = *this ^ x; }
+};
+constexpr int SQUARE_BITS = 8;
+    #elif defined(LARGEBOARDS)
         #if defined(__GNUC__) && defined(IS_64BIT)
 typedef unsigned __int128 Bitboard;
         #else
@@ -602,7 +687,26 @@ enum : int {
 };
 
 enum Square : int {
-    #ifdef LARGEBOARDS
+    #ifdef HUGEBOARDS
+        #define SQUARES_OF_RANK(r) \
+            SQ_A##r, SQ_B##r, SQ_C##r, SQ_D##r, SQ_E##r, SQ_F##r, SQ_G##r, SQ_H##r, SQ_I##r, \
+              SQ_J##r, SQ_K##r, SQ_L##r, SQ_M##r, SQ_N##r, SQ_O##r, SQ_P##r, SQ_Q##r, SQ_R##r
+    SQUARES_OF_RANK(1),
+    SQUARES_OF_RANK(2),
+    SQUARES_OF_RANK(3),
+    SQUARES_OF_RANK(4),
+    SQUARES_OF_RANK(5),
+    SQUARES_OF_RANK(6),
+    SQUARES_OF_RANK(7),
+    SQUARES_OF_RANK(8),
+    SQUARES_OF_RANK(9),
+    SQUARES_OF_RANK(10),
+    SQUARES_OF_RANK(11),
+    SQUARES_OF_RANK(12),
+    SQUARES_OF_RANK(13),
+    SQUARES_OF_RANK(14),
+        #undef SQUARES_OF_RANK
+    #elif defined(LARGEBOARDS)
     SQ_A1,
     SQ_B1,
     SQ_C1,
@@ -792,7 +896,10 @@ enum Square : int {
     SQ_NONE,
 
     SQUARE_ZERO = 0,
-    #ifdef LARGEBOARDS
+    #ifdef HUGEBOARDS
+    SQUARE_NB       = 252,
+    SQUARE_BIT_MASK = 255,
+    #elif defined(LARGEBOARDS)
     SQUARE_NB       = 120,
     SQUARE_BIT_MASK = 127,
     #else
@@ -805,7 +912,9 @@ enum Square : int {
 };
 
 enum Direction : int {
-    #ifdef LARGEBOARDS
+    #ifdef HUGEBOARDS
+    NORTH = 18,
+    #elif defined(LARGEBOARDS)
     NORTH = 12,
     #else
     NORTH = 8,
@@ -834,6 +943,14 @@ enum File : int {
     FILE_J,
     FILE_K,
     FILE_L,
+        #ifdef HUGEBOARDS
+    FILE_M,
+    FILE_N,
+    FILE_O,
+    FILE_P,
+    FILE_Q,
+    FILE_R,
+        #endif
     #else
     FILE_A,
     FILE_B,
@@ -860,6 +977,12 @@ enum Rank : int {
     RANK_8,
     RANK_9,
     RANK_10,
+        #ifdef HUGEBOARDS
+    RANK_11,
+    RANK_12,
+    RANK_13,
+    RANK_14,
+        #endif
     #else
     RANK_1,
     RANK_2,

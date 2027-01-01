@@ -234,6 +234,11 @@ struct Variant {
         promotionPieceTypes[BLACK] = NO_PIECE_SET;
     }
 
+#ifdef HUGEBOARDS
+    // A move has no room for a third square of a board this large
+    bool fits_moves() const { return !gating && wallingRule == NO_WALLING; }
+#endif
+
     // Reset values that always need to be redefined
     Variant* init() {
         nnueAlias   = "";

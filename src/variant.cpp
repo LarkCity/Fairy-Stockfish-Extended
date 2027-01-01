@@ -2281,6 +2281,13 @@ template void VariantMap::parse<true>(std::string path);
 template void VariantMap::parse<false>(std::string path);
 
 void VariantMap::add(std::string s, Variant* v) {
+#ifdef HUGEBOARDS
+    if (!v->fits_moves())
+    {
+        delete v;
+        return;
+    }
+#endif
     insert(std::pair<std::string, const Variant*>(s, v->conclude()));
 }
 

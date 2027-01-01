@@ -79,8 +79,12 @@ struct Stats<T, D, Size>: public std::array<StatsEntry<T, D>, Size> {};
 
 /// In stats table, D=0 means that the template parameter is not used
 enum StatsParams {
-    NOT_USED    = 0,
+    NOT_USED = 0,
+#ifdef HUGEBOARDS
+    PIECE_SLOTS = 6  // the continuation history would take 130 MB for each thread with more
+#else
     PIECE_SLOTS = 8
+#endif
 };
 enum StatsType {
     NoCaptures,

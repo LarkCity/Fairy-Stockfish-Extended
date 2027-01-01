@@ -142,7 +142,10 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
 // https://marcelk.net/2013-04-06/paper/upcoming-rep-v2.pdf
 
 // First and second hash functions for indexing the cuckoo tables
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+inline int H1(Key h) { return h & 0x1ffff; }
+inline int H2(Key h) { return (h >> 20) & 0x1ffff; }
+#elif defined(LARGEBOARDS)
 inline int H1(Key h) { return h & 0x7fff; }
 inline int H2(Key h) { return (h >> 16) & 0x7fff; }
 #else
@@ -151,7 +154,10 @@ inline int H2(Key h) { return (h >> 16) & 0x1fff; }
 #endif
 
 // Cuckoo tables with Zobrist hashes of valid reversible moves, and the moves themselves
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+Key  cuckoo[131072];
+Move cuckooMove[131072];
+#elif defined(LARGEBOARDS)
 Key  cuckoo[65536];
 Move cuckooMove[65536];
 #else
@@ -222,7 +228,9 @@ void Position::init() {
                         count++;
                     }
         }
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+    assert(count < 65536);
+#elif defined(LARGEBOARDS)
     assert(count == 9344);
 #else
     assert(count == 3668);
@@ -468,6 +476,15 @@ Position& Position::set(
                    && ((ss >> row) && (row >= '1' && row <= '1' + max_rank())))
             {
                 Square epSquare = make_square(File(col - 'a'), Rank(row - '1'));
+#ifdef HUGEBOARDS
+                if (isdigit(ss.peek()))
+                {
+                    const int rank = 10 * (row - '0') + ss.get() - '0';
+                    if (rank > max_rank() + 1)
+                        break;
+                    epSquare = make_square(File(col - 'a'), Rank(rank - 1));
+                }
+#endif
 #ifdef LARGEBOARDS
                 // Consider different rank numbering in CECP
                 if (max_rank() == RANK_10 && CurrentProtocol == XBOARD)

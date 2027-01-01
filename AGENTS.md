@@ -33,7 +33,12 @@ make -j2 ARCH=x86-64 debug=yes build
 
 # All variants including ones with large boards (up to 12x10)
 make -j2 ARCH=x86-64 largeboards=yes build
+
+# Boards of up to 18x14 (HUGEBOARDS in the code). It is half as fast on usual boards and has no gating or walls
+make -j2 ARCH=x86-64 hugeboards=yes build
 ```
+Run `make clean` before building with other settings. With `hugeboards`, bitboards have four words and riders
+look along rays (`RayBB`) instead of using magic tables. Keep the other builds as fast as they are.
 
 ### Python Bindings (pyffish)
 ```bash
@@ -63,6 +68,9 @@ cd src/
 
 # Requires emscripten 3.1.43, and makes stockfish.js, stockfish.wasm, and stockfish.worker.js
 make -f Makefile_wasm -j2 build
+
+# For boards of up to 18x14, in wasm-huge-build/
+make -f Makefile_wasm -j2 hugeboards=yes build
 ```
 
 ## Testing & Validation
@@ -100,6 +108,9 @@ All test commands below assume the current directory is `src/`.
 ../tests/betza.sh
 ../tests/walls.sh
 ../tests/boards.sh
+
+# Boards that only the build with hugeboards=yes knows. The argument is its program
+../tests/large.sh ./stockfish
 
 # Reproducible search test
 ../tests/reprosearch.sh

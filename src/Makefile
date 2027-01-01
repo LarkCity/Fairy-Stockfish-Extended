@@ -95,6 +95,7 @@ endif
 
 ### 2.1. General and architecture defaults
 largeboards = no
+hugeboards = no
 precomputedmagics = yes
 nnue = no
 load_net = $(if $(filter $(nnue),yes),net)
@@ -335,6 +336,12 @@ CXXFLAGS += -Wno-profile-instr-out-of-date
 
 # Compile version with support for large board variants
 # Use precomputed magics by default if pext is not available
+ifneq ($(hugeboards),no)
+	# Boards of up to 18x14 squares, which make the engine slower on all others
+	largeboards = yes
+	precomputedmagics = no
+	CXXFLAGS += -DHUGEBOARDS
+endif
 ifneq ($(largeboards),no)
 	CXXFLAGS += -DLARGEBOARDS
 	ifeq ($(precomputedmagics),yes)
@@ -773,6 +780,10 @@ else
 	@echo ""
 	@echo "make build ARCH=x86-64 COMP=gcc largeboards=yes"
 	@echo ""
+	@echo "Version for boards of up to 18x14 squares, slower on smaller ones: "
+	@echo ""
+	@echo "make build ARCH=x86-64 COMP=gcc hugeboards=yes"
+	@echo ""
 endif
 
 
@@ -892,6 +903,7 @@ config-sanity: $(load_net)
 	@echo ""
 	@echo "Fairy-Stockfish specific:"
 	@echo "largeboards: '$(largeboards)'"
+	@echo "hugeboards: '$(hugeboards)'"
 	@echo "precomputedmagics: '$(precomputedmagics)'"
 	@echo "nnue: '$(nnue)'"
 	@echo ""

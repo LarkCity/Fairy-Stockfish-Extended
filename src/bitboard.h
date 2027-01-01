@@ -41,19 +41,32 @@ std::string pretty(Bitboard b);
 
 }  // namespace Stockfish::Bitboards
 
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+constexpr Bitboard AllSquares = ((~Bitboard(0)) >> 4);
+#elif defined(LARGEBOARDS)
 constexpr Bitboard AllSquares = ((~Bitboard(0)) >> 8);
 #else
 constexpr Bitboard AllSquares = ~Bitboard(0);
 #endif
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+/// every_square() has the squares of two neighboring ranks, again and again
+constexpr Bitboard every_square(uint64_t first, uint64_t second) {
+    Bitboard b = 0;
+    for (int r = 0; r < RANK_NB; r++)
+        b = b | Bitboard(r % 2 ? second : first) << (r * FILE_NB);
+    return b;
+}
+constexpr Bitboard DarkSquares = every_square(0x15555, 0x2AAAA);
+#elif defined(LARGEBOARDS)
 constexpr Bitboard DarkSquares =
   (Bitboard(0xAAA555AAA555AAULL) << 64) ^ Bitboard(0xA555AAA555AAA555ULL);
 #else
 constexpr Bitboard DarkSquares = 0xAA55AA55AA55AA55ULL;
 #endif
 
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+constexpr Bitboard FileABB = every_square(1, 1);
+#elif defined(LARGEBOARDS)
 constexpr Bitboard FileABB =
   (Bitboard(0x00100100100100ULL) << 64) ^ Bitboard(0x1001001001001001ULL);
 #else
@@ -74,7 +87,9 @@ constexpr Bitboard FileLBB = FileABB << 11;
 #endif
 
 
-#ifdef LARGEBOARDS
+#ifdef HUGEBOARDS
+constexpr Bitboard Rank1BB = 0x3FFFF;
+#elif defined(LARGEBOARDS)
 constexpr Bitboard Rank1BB = 0xFFF;
 #else
 constexpr Bitboard Rank1BB = 0xFF;
@@ -122,6 +137,29 @@ extern RiderType MoveRiderTypes[2][PIECE_TYPE_NB];
 int popcount(Bitboard b);  // required for 128 bit pext
 #endif
 
+#ifdef HUGEBOARDS
+/// Tables with magics would be too large for these boards. Pieces look along rays instead,
+/// whose first eight directions are those of a queen and the others those of a knight.
+enum : int {
+    RAY_N,
+    RAY_S,
+    RAY_E,
+    RAY_W,
+    RAY_DIAGONAL = 4,
+    RAY_KNIGHT   = 8,
+    RAY_NB       = 16
+};
+extern Bitboard RayBB[RAY_NB][SQUARE_NB];
+extern bool     RayUp[RAY_NB];  // whether the squares on them get higher numbers
+
+/// LameLeaps has the leaps that other pieces can block
+struct LameLeaps {
+    int      size;
+    Bitboard to[8];
+    Bitboard path[8];
+};
+extern LameLeaps LameLeapsOf[4][SQUARE_NB];  // dabbaba, horse, elephant, janggi elephant
+#else
 /// Magic holds all magic bitboards relevant data for a single square
 struct Magic {
     Bitboard  mask;
@@ -135,12 +173,12 @@ struct Magic {
         if (HasPext)
             return unsigned(pext(occupied, mask));
 
-#ifdef LARGEBOARDS
+    #ifdef LARGEBOARDS
         return unsigned(((occupied & mask) * magic) >> shift);
-#else
+    #else
         if (Is64Bit)
             return unsigned(((occupied & mask) * magic) >> shift);
-#endif
+    #endif
 
         unsigned lo = unsigned(occupied) & unsigned(mask);
         unsigned hi = unsigned(occupied >> 32) & unsigned(mask >> 32);
@@ -164,6 +202,7 @@ extern Magic GrasshopperMagicsV[SQUARE_NB];
 extern Magic GrasshopperMagicsD[SQUARE_NB];
 
 extern Magic* magics[];
+#endif
 
 constexpr Bitboard make_bitboard() { return 0; }
 
@@ -412,6 +451,91 @@ inline int edge_distance(File f, File maxFile = FILE_H) { return std::min(f, Fil
 inline int edge_distance(Rank r, Rank maxRank = RANK_8) { return std::min(r, Rank(maxRank - r)); }
 
 
+#ifdef HUGEBOARDS
+inline Square lsb(Bitboard b);
+inline Square msb(Bitboard b);
+
+/// ray_attacks_bb() has the squares that a piece reaches along some rays. Hoppers start behind
+/// the first piece, and grasshoppers only move to the next square.
+template<bool Hopper, bool Grasshopper = false>
+inline Bitboard ray_attacks_bb(Square s, Bitboard occupied, int first, int count) {
+    Bitboard attacks = 0;
+    for (int ray = first; ray < first + count; ray++)
+    {
+        const auto& rays   = RayBB[ray];
+        const auto  next   = [&](Bitboard b) { return RayUp[ray] ? lsb(b) : msb(b); };
+        Bitboard    line   = rays[s];
+        Bitboard    pieces = line & occupied;
+        if (Hopper)
+        {
+            if (!pieces)
+                continue;
+            line = rays[next(pieces)];
+            if (Grasshopper)
+            {
+                if (line)
+                    attacks |= SquareBB[next(line)];
+                continue;
+            }
+            pieces = line & occupied;
+        }
+        attacks |= pieces ? line ^ rays[next(pieces)] : line;
+    }
+    return attacks;
+}
+
+inline Bitboard lame_attacks_bb(Square s, Bitboard occupied, int kind) {
+    const LameLeaps& leaps   = LameLeapsOf[kind][s];
+    Bitboard         attacks = 0;
+    for (int i = 0; i < leaps.size; i++)
+        if (!(leaps.path[i] & occupied))
+            attacks |= leaps.to[i];
+    return attacks;
+}
+
+inline Bitboard rider_attacks_bb(RiderType R, Square s, Bitboard occupied) {
+
+    assert(R != NO_RIDER && !(R & (R - 1)));  // exactly one bit
+    switch (R)
+    {
+    case RIDER_BISHOP :
+        return ray_attacks_bb<false>(s, occupied, RAY_DIAGONAL, 4);
+    case RIDER_ROOK_H :
+        return ray_attacks_bb<false>(s, occupied, RAY_E, 2);
+    case RIDER_ROOK_V :
+        return ray_attacks_bb<false>(s, occupied, RAY_N, 2);
+    case RIDER_CANNON_H :
+        return ray_attacks_bb<true>(s, occupied, RAY_E, 2);
+    case RIDER_CANNON_V :
+        return ray_attacks_bb<true>(s, occupied, RAY_N, 2);
+    case RIDER_LAME_DABBABA :
+        return lame_attacks_bb(s, occupied, 0);
+    case RIDER_HORSE :
+        return lame_attacks_bb(s, occupied, 1);
+    case RIDER_ELEPHANT :
+        return lame_attacks_bb(s, occupied, 2);
+    case RIDER_JANGGI_ELEPHANT :
+        return lame_attacks_bb(s, occupied, 3);
+    case RIDER_CANNON_DIAG :
+        return ray_attacks_bb<true>(s, occupied, RAY_DIAGONAL, 4);
+    case RIDER_NIGHTRIDER :
+        return ray_attacks_bb<false>(s, occupied, RAY_KNIGHT, 8);
+    case RIDER_GRASSHOPPER_H :
+        return ray_attacks_bb<true, true>(s, occupied, RAY_E, 2);
+    case RIDER_GRASSHOPPER_V :
+        return ray_attacks_bb<true, true>(s, occupied, RAY_N, 2);
+    case RIDER_GRASSHOPPER_D :
+        return ray_attacks_bb<true, true>(s, occupied, RAY_DIAGONAL, 4);
+    default :
+        return Bitboard(0);
+    }
+}
+
+template<RiderType R>
+inline Bitboard rider_attacks_bb(Square s, Bitboard occupied) {
+    return rider_attacks_bb(R, s, occupied);
+}
+#else
 template<RiderType R>
 inline Bitboard rider_attacks_bb(Square s, Bitboard occupied) {
 
@@ -441,6 +565,7 @@ inline Bitboard rider_attacks_bb(RiderType R, Square s, Bitboard occupied) {
     const Magic& m = magics[lsb(R)][s];       // re-use Bitboard lsb for riders
     return m.attacks[m.index(occupied)];
 }
+#endif
 
 
 /// attacks_bb(Square) returns the pseudo attacks of the give piece type
@@ -574,48 +699,84 @@ inline Bitboard moves_bb(Color c, PieceType pt, Square s, Bitboard occupied) {
 
 /// popcount() counts the number of non-zero bits in a bitboard
 
+#ifdef HUGEBOARDS
+inline int popcount(Bitboard b) {
+    int count = 0;
+    for (uint64_t w : b.word)
+    #if defined(USE_POPCNT) && defined(__GNUC__)
+        count += __builtin_popcountll(w);
+    #else
+        count += PopCnt16[w & 0xFFFF] + PopCnt16[w >> 16 & 0xFFFF] + PopCnt16[w >> 32 & 0xFFFF]
+               + PopCnt16[w >> 48];
+    #endif
+    return count;
+}
+#else
 inline int popcount(Bitboard b) {
 
-#ifndef USE_POPCNT
+    #ifndef USE_POPCNT
 
-    #ifdef LARGEBOARDS
+        #ifdef LARGEBOARDS
     union {
         Bitboard bb;
         uint16_t u[8];
     } v = {b};
     return PopCnt16[v.u[0]] + PopCnt16[v.u[1]] + PopCnt16[v.u[2]] + PopCnt16[v.u[3]]
          + PopCnt16[v.u[4]] + PopCnt16[v.u[5]] + PopCnt16[v.u[6]] + PopCnt16[v.u[7]];
-    #else
+        #else
     union {
         Bitboard bb;
         uint16_t u[4];
     } v = {b};
     return PopCnt16[v.u[0]] + PopCnt16[v.u[1]] + PopCnt16[v.u[2]] + PopCnt16[v.u[3]];
-    #endif
+        #endif
 
-#elif defined(_MSC_VER) || defined(__INTEL_COMPILER)
+    #elif defined(_MSC_VER) || defined(__INTEL_COMPILER)
 
-    #ifdef LARGEBOARDS
+        #ifdef LARGEBOARDS
     return (int) _mm_popcnt_u64(uint64_t(b >> 64)) + (int) _mm_popcnt_u64(uint64_t(b));
-    #else
+        #else
     return (int) _mm_popcnt_u64(b);
-    #endif
+        #endif
 
-#else  // Assumed gcc or compatible compiler
+    #else  // Assumed gcc or compatible compiler
 
-    #ifdef LARGEBOARDS
+        #ifdef LARGEBOARDS
     return __builtin_popcountll(b >> 64) + __builtin_popcountll(b);
-    #else
+        #else
     return __builtin_popcountll(b);
-    #endif
+        #endif
 
-#endif
+    #endif
 }
+#endif
 
 
 /// lsb() and msb() return the least/most significant bit in a non-zero bitboard
 
-#if defined(__GNUC__)  // GCC, Clang, ICC
+#if defined(HUGEBOARDS)
+
+    #if !defined(__GNUC__)
+        #error "Boards with more than 120 squares need GCC or Clang."
+    #endif
+
+inline Square lsb(Bitboard b) {
+    assert(b);
+    int i = 0;
+    while (!b.word[i])
+        i++;
+    return Square(64 * i + __builtin_ctzll(b.word[i]));
+}
+
+inline Square msb(Bitboard b) {
+    assert(b);
+    int i = 3;
+    while (!b.word[i])
+        i--;
+    return Square(64 * i + 63 - __builtin_clzll(b.word[i]));
+}
+
+#elif defined(__GNUC__)  // GCC, Clang, ICC
 
 inline Square lsb(Bitboard b) {
     assert(b);
@@ -771,8 +932,16 @@ inline Bitboard least_significant_square_bb(Bitboard b) {
 
 inline Square pop_lsb(Bitboard& b) {
     assert(b);
+#ifdef HUGEBOARDS
+    int i = 0;
+    while (!b.word[i])
+        i++;
+    const Square s = Square(64 * i + __builtin_ctzll(b.word[i]));
+    b.word[i] &= b.word[i] - 1;
+#else
     const Square s = lsb(b);
     b &= b - 1;
+#endif
     return s;
 }
 

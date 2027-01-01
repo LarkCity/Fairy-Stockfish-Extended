@@ -16,12 +16,22 @@
 
 # Builds the engine for browsers and Node.js with Emscripten 3.1.43:
 #   make -f Makefile_wasm build
+# For boards of up to 18x14 squares, which make it slower on all others, add hugeboards=yes.
+# The result is in wasm-huge-build/ then.
 # The script defines Stockfish(), which returns a promise of an object with
 #   postMessage(command), addMessageListener(listener), and the file system FS,
 # e.g., to write a variants.ini. It uses threads, so browsers need cross-origin isolation.
 # For the library ffish.js, see Makefile_js.
 
-EXE = stockfish.js
+ifeq ($(hugeboards),yes)
+	DIR = wasm-huge-build
+	EXE = $(DIR)/stockfish.js
+	BOARDS = -DLARGEBOARDS -DHUGEBOARDS
+else
+	DIR = wasm-build
+	EXE = stockfish.js
+	BOARDS = -DLARGEBOARDS -DPRECOMPUTED_MAGICS
+endif
 
 SRCS = benchmark.cpp betza.cpp bitbase.cpp bitboard.cpp endgame.cpp evaluate.cpp main.cpp \
 	material.cpp misc.cpp movegen.cpp movepick.cpp pawns.cpp position.cpp psqt.cpp \
@@ -29,13 +39,13 @@ SRCS = benchmark.cpp betza.cpp bitbase.cpp bitboard.cpp endgame.cpp evaluate.cpp
 	nnue/evaluate_nnue.cpp nnue/features/half_ka_v2.cpp nnue/features/half_ka_v2_variants.cpp \
 	partner.cpp parser.cpp piece.cpp variant.cpp xboard.cpp wasm.cpp
 
-OBJS = $(SRCS:%.cpp=wasm-build/%.o)
+OBJS = $(SRCS:%.cpp=$(DIR)/%.o)
 
 CXX = em++
 STACK = 8388608
 
-CXXFLAGS += -std=c++17 -O3 -flto -pthread -fno-exceptions -DNDEBUG -DLARGEBOARDS \
-	-DPRECOMPUTED_MAGICS -DNNUE_EMBEDDING_OFF -DNO_PREFETCH -DUSE_POPCNT -Wall
+CXXFLAGS += -std=c++17 -O3 -flto -pthread -fno-exceptions -DNDEBUG $(BOARDS) \
+	-DNNUE_EMBEDDING_OFF -DNO_PREFETCH -DUSE_POPCNT -Wall
 
 # Searches with more threads than in the pool start a little later
 LDFLAGS += -s PROXY_TO_PTHREAD=1 -s PTHREAD_POOL_SIZE=3 -s STACK_SIZE=$(STACK) \
@@ -51,9 +61,9 @@ build: $(EXE)
 $(EXE): $(OBJS) wasm.js
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(OBJS) -o $@
 
-wasm-build/%.o: %.cpp $(wildcard *.h nnue/*.h nnue/*/*.h syzygy/*.h)
+$(DIR)/%.o: %.cpp $(wildcard *.h nnue/*.h nnue/*/*.h syzygy/*.h)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean:
-	rm -rf wasm-build $(EXE) stockfish.wasm stockfish.worker.js
+	rm -rf wasm-build wasm-huge-build stockfish.js stockfish.wasm stockfish.worker.js

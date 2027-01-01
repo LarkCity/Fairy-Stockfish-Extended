@@ -717,6 +717,11 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     // and would lead to crashes or incorrect move generation/game results,
     // so the variant is rejected (see VariantMap::parse_istream).
 
+#ifdef HUGEBOARDS
+    if (!v->fits_moves())
+        errors.push_back("This build for large boards does not support gating and wallingRule.");
+#endif
+
     // Extended Betza notation that is invalid or not supported
     bool     flipsWrong = false, ownMoves = false;
     PieceSet royals = piece_set(KING);

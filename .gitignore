@@ -43,6 +43,7 @@ src/*.txt
 .idea
 # WebAssembly build
 src/wasm-build/
+src/wasm-huge-build/
 src/stockfish.js
 src/stockfish.wasm
 src/stockfish.worker.js

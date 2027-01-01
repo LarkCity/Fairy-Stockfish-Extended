@@ -99,6 +99,11 @@ bool                     is_extended_betza(const std::string& betza);
 std::string              betza_error(const std::string& betza);
 std::vector<MovePattern> parse_extended_betza(const std::string& betza);
 
+/// is_globe_size() tests whether a board has room for the six sides of a cube.
+inline bool is_globe_size(File maxFile, Rank maxRank) {
+    return (maxFile + 1) % 3 == 0 && (maxFile + 1) / 3 * 2 == maxRank + 1;
+}
+
 struct PieceMap: public std::map<PieceType, const PieceInfo*> {
     void init(const Variant* v = nullptr);
     void add(PieceType pt, const PieceInfo* v);
@@ -109,6 +114,7 @@ struct PieceMap: public std::map<PieceType, const PieceInfo*> {
     bool     wrapFiles      = false;
     bool     wrapRanks      = false;
     Bitboard removedSquares = 0;
+    bool     globe          = false;
 };
 
 extern PieceMap pieceMap;

@@ -27,6 +27,7 @@ EOF
 expect boards.exp cylinder startpos 4 374896 > /dev/null
 expect boards.exp ring startpos 3 53864 > /dev/null
 expect boards.exp gaps startpos 4 26250 > /dev/null
+expect boards.exp globe startpos 3 109561 > /dev/null
 
 rm boards.exp
 

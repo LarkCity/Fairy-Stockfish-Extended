@@ -344,6 +344,7 @@ class Evaluation {
     Value       value();
 
    private:
+    Bitboard globe_pawn_attacks(Color c, Bitboard from) const;
     template<Color Us>
     void initialize();
     template<Color Us>
@@ -402,6 +403,18 @@ class Evaluation {
 };
 
 
+// Evaluation::globe_pawn_attacks() has the squares that the pawns of a globe attack
+
+template<Tracing T>
+Bitboard Evaluation<T>::globe_pawn_attacks(Color c, Bitboard from) const {
+    const PieceType pt      = pos.main_promotion_pawn_type(c);
+    Bitboard        attacks = 0;
+    for (Bitboard b = pos.pieces(c, pt) & from; b;)
+        attacks |= attacks_bb(c, pt, pop_lsb(b), pos.pieces());
+    return attacks;
+}
+
+
 // Evaluation::initialize() computes king and pawn attacks, and the king ring
 // bitboard for a given color. This is done at the beginning of the evaluation.
 
@@ -433,6 +446,10 @@ void Evaluation<T>::initialize() {
             | shift<Down>(pos.pieces(Them, SHOGI_PAWN, SOLDIER))
             | shift<EAST>(pos.promoted_soldiers(Them)) | shift<WEST>(pos.promoted_soldiers(Them)));
 
+    // The pawns of a globe are custom pieces
+    if (pos.globe())
+        mobilityArea[Us] &= ~globe_pawn_attacks(Them, AllSquares);
+
     // Initialize attackedBy[] for king and pawns
     attackedBy[Us][KING] = pos.count<KING>(Us) ? pos.attacks_from(Us, KING, ksq) : Bitboard(0);
     attackedBy[Us][PAWN] = pe->pawn_attacks(Us);
@@ -452,6 +469,8 @@ void Evaluation<T>::initialize() {
         Square s =
           make_square(std::clamp(file_of(ksq), FILE_B, std::max(File(pos.max_file() - 1), FILE_B)),
                       std::clamp(rank_of(ksq), RANK_2, std::max(Rank(pos.max_rank() - 1), RANK_2)));
+        if (pos.globe())
+            s = ksq;
         kingRing[Us] = attacks_bb<KING>(s) | s;
     }
 
@@ -488,16 +507,16 @@ Score Evaluation<T>::pieces(PieceType Pt) {
         Square s = pop_lsb(b1);
 
         // Find attacked squares, including x-ray attacks for bishops and rooks
-        b = Pt == BISHOP ? attacks_bb<BISHOP>(s, pos.pieces() ^ pos.pieces(QUEEN))
+        b = Pt == BISHOP ? lines_bb<BISHOP>(s, pos.pieces() ^ pos.pieces(QUEEN))
           : Pt == ROOK && !pos.diagonal_lines()
-            ? attacks_bb<ROOK>(s, pos.pieces() ^ pos.pieces(QUEEN) ^ pos.pieces(Us, ROOK))
+            ? lines_bb<ROOK>(s, pos.pieces() ^ pos.pieces(QUEEN) ^ pos.pieces(Us, ROOK))
             : pos.attacks_from(Us, Pt, s);
 
         // Restrict mobility to actual squares of board
         b &= pos.board_bb(Us, Pt);
 
         if (pos.blockers_for_king(Us) & s)
-            b &= line_bb(pos.square<KING>(Us), s);
+            b &= JoinedBoard ? Bitboard(0) : line_bb(pos.square<KING>(Us), s);
 
         attackedBy2[Us] |= attackedBy[Us][ALL_PIECES] & b;
         attackedBy[Us][Pt] |= b;
@@ -510,10 +529,10 @@ Score Evaluation<T>::pieces(PieceType Pt) {
             kingAttacksCount[Us] += popcount(b & attackedBy[Them][KING]);
         }
 
-        else if (Pt == ROOK && (file_bb(s) & kingRing[Them]))
+        else if (Pt == ROOK && !pos.globe() && (file_bb(s) & kingRing[Them]))
             score += RookOnKingRing;
 
-        else if (Pt == BISHOP && (attacks_bb<BISHOP>(s, pos.pieces(PAWN)) & kingRing[Them]))
+        else if (Pt == BISHOP && (lines_bb<BISHOP>(s, pos.pieces(PAWN)) & kingRing[Them]))
             score += BishopOnKingRing;
 
         if (Pt > QUEEN)
@@ -521,7 +540,13 @@ Score Evaluation<T>::pieces(PieceType Pt) {
 
         int mob = popcount(b & mobilityArea[Us]);
         if (Pt <= QUEEN)
+        {
+            // Around the board, pieces can reach more squares than the tables have
+            constexpr int most[] = {8, 13, 14, 27};
+            if (JoinedBoard)
+                mob = std::min(mob, most[Pt - 2]);
             mobility[Us] += MobilityBonus[Pt - 2][mob];
+        }
         else
             mobility[Us] += MaxMobility * (mob - 2) / (8 + mob);
 
@@ -597,10 +622,11 @@ Score Evaluation<T>::pieces(PieceType Pt) {
                        * (!(attackedBy[Us][PAWN] & s) + popcount(blocked & CenterFiles));
 
                 // Penalty for all enemy pawns x-rayed
-                score -= BishopXRayPawns * popcount(attacks_bb<BISHOP>(s) & pos.pieces(Them, PAWN));
+                score -=
+                  BishopXRayPawns * popcount(lines_bb<BISHOP>(s, 0) & pos.pieces(Them, PAWN));
 
                 // Bonus for bishop on a long diagonal which can "see" both center squares
-                if (more_than_one(attacks_bb<BISHOP>(s, pos.pieces(PAWN)) & Center))
+                if (more_than_one(lines_bb<BISHOP>(s, pos.pieces(PAWN)) & Center))
                     score += LongDiagonalBishop;
 
                 // An important Chess960 pattern: a cornered bishop blocked by a friendly
@@ -742,8 +768,8 @@ Score Evaluation<T>::king() const {
     if (!pos.check_counting() || pos.checks_remaining(Them) > 1)
         safe &= ~attackedBy[Us][ALL_PIECES] | (weak & attackedBy2[Them]);
 
-    b1 = attacks_bb<ROOK>(ksq, pos.pieces() ^ pos.pieces(Us, QUEEN));
-    b2 = attacks_bb<BISHOP>(ksq, pos.pieces() ^ pos.pieces(Us, QUEEN));
+    b1 = lines_bb<ROOK>(ksq, pos.pieces() ^ pos.pieces(Us, QUEEN));
+    b2 = lines_bb<BISHOP>(ksq, pos.pieces() ^ pos.pieces(Us, QUEEN));
 
     auto get_attacks = [this](Color c, PieceType pt) {
         return attackedBy[c][pt]
@@ -1014,6 +1040,10 @@ Score Evaluation<T>::threats() const {
     b = pos.pieces(Us, PAWN) & safe;
     b = pawn_attacks_bb<Us>(b) & nonPawnEnemies;
     score += ThreatBySafePawn * popcount(b);
+    if (pos.globe())
+        score += ThreatBySafePawn
+               * popcount(globe_pawn_attacks(Us, safe) & nonPawnEnemies
+                          & ~pos.pieces(Them, pos.main_promotion_pawn_type(Them)));
 
     // Find squares where our pawns can push on the next move
     b = shift<Up>(pos.pieces(Us, PAWN)) & ~pos.pieces();
@@ -1035,12 +1065,12 @@ Score Evaluation<T>::threats() const {
         Square s = pos.square<QUEEN>(Them);
         safe     = mobilityArea[Us] & ~pos.pieces(Us, PAWN) & ~stronglyProtected;
 
-        b = attackedBy[Us][KNIGHT] & attacks_bb<KNIGHT>(s);
+        b = attackedBy[Us][KNIGHT] & lines_bb<KNIGHT>(s, 0);
 
         score += KnightOnQueen * popcount(b & safe) * (1 + queenImbalance);
 
-        b = (attackedBy[Us][BISHOP] & attacks_bb<BISHOP>(s, pos.pieces()))
-          | (attackedBy[Us][ROOK] & attacks_bb<ROOK>(s, pos.pieces()));
+        b = (attackedBy[Us][BISHOP] & lines_bb<BISHOP>(s, pos.pieces()))
+          | (attackedBy[Us][ROOK] & lines_bb<ROOK>(s, pos.pieces()));
 
         score += SliderOnQueen * popcount(b & safe & attackedBy2[Us]) * (1 + queenImbalance);
     }
@@ -1216,6 +1246,10 @@ Score Evaluation<T>::space() const {
 
     // Early exit if, for example, both queens or 6 minor pieces have been exchanged
     if (pos.non_pawn_material() < SpaceThreshold && !pawnsOnly && pos.double_step_region(Us))
+        return SCORE_ZERO;
+
+    // No square of a globe is in the center
+    if (pos.globe())
         return SCORE_ZERO;
 
     constexpr Color     Them      = ~Us;

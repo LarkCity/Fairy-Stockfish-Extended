@@ -17,7 +17,11 @@
 */
 
 #include <algorithm>
+#include <array>
 #include <bitset>
+#include <map>
+#include <memory>
+#include <tuple>
 
 #include "bitboard.h"
 #include "magic.h"
@@ -42,6 +46,8 @@ PieceSet  PinUnsafeTypes;
 PieceSet  SniperTypes;
 PieceSet  ExtendedTypes;
 RiderType MoveRiderTypes[2][PIECE_TYPE_NB];
+
+bool JoinedBoard;
 
 Magic RookMagicsH[SQUARE_NB];
 Magic RookMagicsV[SQUARE_NB];
@@ -260,10 +266,180 @@ namespace {
 
 const std::vector<MovePattern>* extendedPatterns[PIECE_TYPE_NB];
 int                             extendedMaxFile, extendedMaxRank;
-bool                            wrapFiles, wrapRanks;
+bool                            wrapFiles, wrapRanks, globe;
 Bitboard                        removedSquares;
 
+void init_distances() {
+    for (Square s1 = SQ_A1; s1 <= SQ_MAX; ++s1)
+        for (Square s2 = SQ_A1; s2 <= SQ_MAX; ++s2)
+            SquareDistance[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
+}
+
 int wrapped(int n, int size) { return ((n % size) + size) % size; }
+
+// Globe has the squares of a board around a ball: the six sides of a cube with n x n squares each.
+// They are numbered like those of its net in LarkCity, without the gaps. The net has 4n files
+// for the four sides of a belt and, above and below each of these, a quarter of the upper and
+// lower side. Where a line passes a corner of the cube, it ends, as it would lead to
+// different squares to the left and to the right of that.
+struct Globe {
+    struct Cell {
+        std::array<int, 4> corners;  // counterclockwise, from the lower right one
+        std::array<int, 4> next;     // the squares to the right, above, to the left and below
+        std::array<int, 4> entry;    // which of their sides that is
+    };
+    struct Steps {
+        std::vector<Square> line[SQUARE_NB];  // where the same step leads again and again
+        Bitboard            path[SQUARE_NB];  // what is on the way of a leap
+        bool                open[SQUARE_NB];  // whether all of that exists
+    };
+    std::vector<Cell>     cells;
+    std::map<Step, Steps> steps;
+
+    void init(int n) {
+        cells.clear();
+        steps.clear();
+        const int cap = (n + 1) / 2;
+        using Vector  = std::array<int, 3>;
+        // Coordinates are doubled, so that the cube goes from -n to n
+        auto add = [&](const Vector& middle, const Vector& right, const Vector& up) {
+            constexpr int ways[4][2] = {{1, -1}, {1, 1}, {-1, 1}, {-1, -1}};
+            Cell          c;
+            for (int i = 0; i < 4; i++)
+            {
+                int key = 0;
+                for (int axis = 0; axis < 3; axis++)
+                    key = key * 64 + middle[axis] + ways[i][0] * right[axis] + ways[i][1] * up[axis]
+                        + 32;
+                c.corners[i] = key;
+            }
+            cells.push_back(c);
+        };
+        constexpr int outs[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};
+        for (int y = 0; y < n + 2 * cap; y++)
+            for (int x = 0; x < 4 * n; x++)
+            {
+                const int    side = x / n, i = x % n;
+                const int    ox = outs[side][0], oz = outs[side][1];
+                const Vector right = {oz, 0, -ox};
+                auto         at    = [&](int far, int height) {
+                    return Vector{right[0] * (2 * i + 1 - n) + ox * far, height,
+                                  right[2] * (2 * i + 1 - n) + oz * far};
+                };
+                const bool belt = y >= cap && y < cap + n;
+                const int  r    = y < cap ? cap - 1 - y : y - cap - n;
+                // The square in the middle of a side belongs to the files next to the middle
+                const bool middle = n % 2 == 1 && r == cap - 1 && i == r;
+                if (belt)
+                    add(at(n, 2 * (y - cap) + 1 - n), right, {0, 1, 0});
+                else if (y < cap && ((r < i && i <= n - 1 - r) || (middle && side == 2)))
+                    add(at(n - 1 - 2 * r, -n), right, {ox, 0, oz});
+                else if (y > cap && ((r <= i && i <= n - 2 - r) || (middle && side == 1)))
+                    add(at(n - 1 - 2 * r, n), right, {-ox, 0, -oz});
+            }
+        std::map<std::pair<int, int>, std::pair<int, int>> sides;
+        for (int s = 0; s < int(cells.size()); s++)
+            for (int i = 0; i < 4; i++)
+                sides[{cells[s].corners[i], cells[s].corners[(i + 1) % 4]}] = {s, i};
+        for (Cell& c : cells)
+            for (int i = 0; i < 4; i++)
+                std::tie(c.next[i], c.entry[i]) = sides[{c.corners[(i + 1) % 4], c.corners[i]}];
+    }
+
+    static Square square(int cell) {
+        const int files = pieceMap.maxFile + 1;
+        return make_square(File(cell % files), Rank(cell / files));
+    }
+
+    static int cell(Square s) { return rank_of(s) * (pieceMap.maxFile + 1) + file_of(s); }
+
+    // follow() crosses the sides that a straight line would cross on an endless board. Through
+    // corners, it goes sideways or up first.
+    int follow(int from, int dx, int dy, bool sidewaysFirst) const {
+        const int x = std::abs(dx), y = std::abs(dy);
+        int       at = from, last = 0, side = 0;
+        for (int i = 0, j = 0; i < x || j < y;)
+        {
+            const int  a = (2 * i + 1) * y, b = (2 * j + 1) * x;
+            const bool sideways = j == y || (i < x && (a < b || (a == b && sidewaysFirst)));
+            const int  way      = sideways ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3);
+            side                = i + j ? (side + way - last + 6) % 4 : way;
+            sideways ? i++ : j++;
+            last          = way;
+            const Cell& c = cells[at];
+            at            = c.next[side];
+            side          = c.entry[side];
+        }
+        return at;
+    }
+
+    Square to(Square from, int dx, int dy) const {
+        const int at = follow(cell(from), dx, dy, true);
+        return at == follow(cell(from), dx, dy, false) ? square(at) : SQ_NONE;
+    }
+
+    // prepare() finds where a step leads. Threads only read that.
+    void prepare(const Step& s) {
+        if (steps.count(s) || s == Step(0, 0))
+            return;
+        Steps&    all = steps[s];
+        const int x = std::abs(s.first), y = std::abs(s.second);
+        const int sx = (s.first > 0) - (s.first < 0), sy = (s.second > 0) - (s.second < 0);
+        for (int i = 0; i < int(cells.size()); i++)
+        {
+            const Square from = square(i);
+            for (int n = 1; n < 4 * int(cells.size()); n++)
+            {
+                const Square next = to(from, n * s.first, n * s.second);
+                if (next == SQ_NONE || next == from)
+                    break;
+                all.line[from].push_back(next);
+            }
+            // First straight, then diagonally
+            all.path[from] = 0;
+            all.open[from] = true;
+            int fx = 0, fy = 0;
+            for (int n = 1; n < std::max(x, y); n++)
+            {
+                const bool straight = n <= std::abs(x - y);
+                fx += straight && x < y ? 0 : sx;
+                fy += straight && x > y ? 0 : sy;
+                const Square over = to(from, fx, fy);
+                if (over == SQ_NONE)
+                    all.open[from] = false;
+                else
+                    all.path[from] |= over;
+            }
+        }
+    }
+
+    // prepare_distances() counts the steps of a king.
+    void prepare_distances() const {
+        const int size = cells.size();
+        for (int from = 0; from < size; from++)
+        {
+            std::vector<int> king(size, -1), list{from};
+            king[from] = 0;
+            for (std::size_t n = 0; n < list.size(); n++)
+                for (int other = 0; other < size; other++)
+                    if (king[other] < 0 && touch(list[n], other))
+                    {
+                        king[other] = king[list[n]] + 1;
+                        list.push_back(other);
+                    }
+            for (int other = 0; other < size; other++)
+                SquareDistance[square(from)][square(other)] = king[other];
+        }
+    }
+
+    bool touch(int a, int b) const {
+        for (int p : cells[a].corners)
+            for (int q : cells[b].corners)
+                if (p == q)
+                    return true;
+        return false;
+    }
+} theGlobe;
 
 // ExtendedTracer follows the moves of a pattern. If the occupancy is ignored, it finds
 // the squares that can be reached with any occupancy.
@@ -289,6 +465,13 @@ struct ExtendedTracer {
 
     // Is a leap possible with the pieces on the way?
     bool can_leap(const MoveLeg& leg, Square from, const Step& s) const {
+        if (globe)
+        {
+            const Globe::Steps& all =
+              theGlobe.steps.find(Step(sign * s.first, sign * s.second))->second;
+            return leg.lame ? all.open[from] && !(all.path[from] & (occupied | removedSquares))
+                            : bool(all.path[from] & occupied & ~removedSquares);
+        }
         int  x = std::abs(s.first), y = std::abs(s.second);
         Step diagonal(s.first > 0   ? 1
                       : s.first < 0 ? -1
@@ -345,17 +528,23 @@ struct ExtendedTracer {
             if ((leg.lame || leg.leapHurdle) && !anyOccupancy)
             {
                 int f = file, r = rank;
-                if (!advance(f, r, step, sign) || !can_leap(leg, from, step))
+                if ((!globe && !advance(f, r, step, sign)) || !can_leap(leg, from, step))
                     continue;
             }
+            const std::vector<Square>* line =
+              globe ? &theGlobe.steps.find(Step(sign * step.first, sign * step.second))
+                         ->second.line[from]
+                    : nullptr;
             bool jumped = !leg.hopper;
             for (int n = 1; !leg.max || n <= leg.max; n++)
             {
-                if (!advance(file, rank,
-                             leg.cycle.empty() ? step : leg.cycle[(n - 1) % leg.cycle.size()],
-                             sign))
+                if (globe
+                      ? n > int(line->size())
+                      : !advance(file, rank,
+                                 leg.cycle.empty() ? step : leg.cycle[(n - 1) % leg.cycle.size()],
+                                 sign))
                     break;
-                const Square to = make_square(File(file), Rank(rank));
+                const Square to = globe ? (*line)[n - 1] : make_square(File(file), Rank(rank));
                 // Lines end at missing squares, and where they began
                 if (((wrapFiles || wrapRanks) && to == from) || (removedSquares & to))
                     break;
@@ -442,7 +631,178 @@ ExtendedMoves trace_moves(Color     c,
     return moves;
 }
 
+// Lines has the moves of a piece that only walks, slides and leaps, on a board whose edges meet.
+// Following them square by square takes long, so they are found once.
+struct Lines {
+    struct Line {
+        std::vector<Square>   squares;
+        std::vector<Bitboard> reached;  // up to each of them, without those that are too close
+        Bitboard              all  = 0;
+        Bitboard              lame = 0;  // what has to be empty for a leap
+        int                   targets;
+    };
+    std::vector<Line> lines[2][SQUARE_NB];  // by whether they are initial
+
+    // What has to be empty for an attack on another square, for each way to get there. Those
+    // of the pair n are at starts[n] and the following places until the next start.
+    std::vector<Bitboard> ways;
+    std::vector<int>      starts;
+
+    static bool knows(const MovePattern& p) {
+        const MoveLeg& leg = p.legs[0];
+        return p.legs.size() == 1 && leg.cycle.empty() && !leg.hopper && !leg.grasshopper
+            && !leg.leapHurdle && !leg.skipFirst && !leg.shot && !leg.ride && !leg.anywhere
+            && !(leg.targets & ~(TARGET_EMPTY | TARGET_ENEMY));
+    }
+
+    void add(const MovePattern& p, const Step& step, Square from, int sign) {
+        const MoveLeg& leg = p.legs[0];
+        const int      dx = sign * step.first, dy = sign * step.second;
+        Line           l;
+        l.targets = leg.targets;
+        // Where n times a step leads
+        auto at = [&](int x, int y) {
+            if (globe)
+                return theGlobe.to(from, x, y);
+            x += file_of(from);
+            y += rank_of(from);
+            x = wrapFiles ? wrapped(x, extendedMaxFile + 1) : x;
+            y = wrapRanks ? wrapped(y, extendedMaxRank + 1) : y;
+            return x < 0 || x > extendedMaxFile || y < 0 || y > extendedMaxRank
+                   ? SQ_NONE
+                   : make_square(File(x), Rank(y));
+        };
+        if (leg.lame)
+        {
+            // First straight, then diagonally
+            const int x = std::abs(dx), y = std::abs(dy);
+            int       fx = 0, fy = 0;
+            for (int n = 1; n < std::max(x, y); n++)
+            {
+                const bool straight = n <= std::abs(x - y);
+                fx += straight && x < y ? 0 : (dx > 0) - (dx < 0);
+                fy += straight && x > y ? 0 : (dy > 0) - (dy < 0);
+                const Square over = at(fx, fy);
+                if (over == SQ_NONE || (removedSquares & over))
+                    return;
+                l.lame |= over;
+            }
+        }
+        for (int n = 1; !leg.max || n <= leg.max; n++)
+        {
+            const Square to = at(n * dx, n * dy);
+            if (to == SQ_NONE || to == from || (removedSquares & to))
+                break;
+            l.squares.push_back(to);
+            l.reached.push_back((l.reached.empty() ? Bitboard(0) : l.reached.back())
+                                | (n >= leg.min ? square_bb(to) : Bitboard(0)));
+            l.all |= to;
+        }
+        if (!l.squares.empty() && l.reached.back())
+            lines[p.initial][from].push_back(l);
+    }
+
+    void find_ways() {
+        for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+        {
+            std::vector<Bitboard> to[SQUARE_NB];
+            for (const auto& list : {lines[0][s], lines[1][s]})
+                for (const Line& l : list)
+                    if (l.targets & TARGET_ENEMY)
+                    {
+                        Bitboard before = l.lame;
+                        for (std::size_t i = 0; i < l.squares.size(); i++)
+                        {
+                            if (l.reached[i] & l.squares[i])
+                                to[l.squares[i]].push_back(before);
+                            before |= l.squares[i];
+                        }
+                    }
+            for (Square t = SQ_A1; t <= SQ_MAX; ++t)
+            {
+                starts.push_back(ways.size());
+                ways.insert(ways.end(), to[t].begin(), to[t].end());
+            }
+        }
+        starts.push_back(ways.size());
+    }
+
+    ExtendedMoves moves(Square s, Bitboard occupied, bool initial) const {
+        ExtendedMoves moves;
+        occupied &= ~square_bb(s);
+        for (const Line& l : lines[initial][s])
+        {
+            if (l.lame & occupied)
+                continue;
+            std::size_t last = l.squares.size() - 1;
+            if (l.all & occupied)
+                for (last = 0; !(occupied & l.squares[last]);)
+                    last++;
+            if (l.targets & TARGET_EMPTY)
+                moves.quiets |= l.reached[last];
+            if (l.targets & TARGET_ENEMY)
+                moves.captures |= l.reached[last];
+        }
+        return moves;
+    }
+
+    bool attacks(Square s, Square to, Bitboard occupied) const {
+        const int pair = s * SQUARE_NB + to;
+        occupied &= ~square_bb(s);
+        for (int i = starts[pair]; i < starts[pair + 1]; i++)
+            if (!(ways[i] & occupied))
+                return true;
+        return false;
+    }
+};
+
+std::unique_ptr<Lines> lines[COLOR_NB][PIECE_TYPE_NB];
+
+void find_lines(PieceType pt) {
+    for (Color c : {WHITE, BLACK})
+        lines[c][pt].reset();
+    if (!(wrapFiles || wrapRanks || globe) || extendedPatterns[pt]->empty())
+        return;
+    for (const MovePattern& p : *extendedPatterns[pt])
+        if (!Lines::knows(p))
+            return;
+    for (Color c : {WHITE, BLACK})
+    {
+        lines[c][pt] = std::make_unique<Lines>();
+        for (File f = FILE_A; f <= extendedMaxFile; ++f)
+            for (Rank r = RANK_1; r <= extendedMaxRank; ++r)
+                if (!(removedSquares & make_square(f, r)))
+                    for (const MovePattern& p : *extendedPatterns[pt])
+                        for (const Step& step : p.legs[0].steps)
+                            lines[c][pt]->add(p, step, make_square(f, r), c == WHITE ? 1 : -1);
+        lines[c][pt]->find_ways();
+    }
+}
+
 }  // namespace
+
+/// extended_attacks() tests whether a piece with extended notation attacks a square.
+
+bool extended_attacks(
+  Color c, PieceType pt, Square s, Square to, Bitboard occupied, Bitboard own, bool initial) {
+    if (lines[c][pt])
+        return lines[c][pt]->attacks(s, to, occupied);
+    ExtendedMoves moves = extended_moves(c, pt, s, occupied, own);
+    if (initial)
+        moves = moves | extended_moves(c, pt, s, occupied, own, true);
+    return (moves.captures | moves.shots) & to;
+}
+
+std::vector<Bitboard> extended_ways(Color c, PieceType pt, Square s, Square to, Bitboard occupied) {
+    std::vector<Bitboard> found;
+    if (lines[c][pt])
+    {
+        const int pair = s * SQUARE_NB + to;
+        for (int i = lines[c][pt]->starts[pair]; i < lines[c][pt]->starts[pair + 1]; i++)
+            found.push_back(lines[c][pt]->ways[i] & occupied & ~square_bb(s));
+    }
+    return found;
+}
 
 /// extended_moves() returns the target squares of a piece with extended Betza notation.
 /// The squares of own pieces are only relevant for pieces that can pass over them.
@@ -451,8 +811,12 @@ ExtendedMoves trace_moves(Color     c,
 ExtendedMoves
 extended_moves(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own, bool initial) {
     assert(is_extended(pt));
+    if (lines[c][pt])
+        return lines[c][pt]->moves(s, occupied, initial);
     return trace_moves(c, pt, s, occupied, own, initial, false);
 }
+
+Square globe_step(Color c, Square s) { return theGlobe.to(s, 0, c == WHITE ? 1 : -1); }
 
 /// Bitboards::init_pieces() initializes piece move/attack bitboards and rider types
 
@@ -467,6 +831,23 @@ void Bitboards::init_pieces() {
     wrapFiles       = pieceMap.wrapFiles;
     wrapRanks       = pieceMap.wrapRanks;
     removedSquares  = pieceMap.removedSquares;
+
+    if (globe)
+        init_distances();  // of the variant before
+    globe       = pieceMap.globe;
+    JoinedBoard = wrapFiles || wrapRanks || globe;
+    if (globe)
+    {
+        theGlobe.init((pieceMap.maxFile + 1) / 3);
+        for (auto const& [pt, pi] : pieceMap)
+            for (const MovePattern& pattern : pi->patterns)
+                for (const MoveLeg& leg : pattern.legs)
+                    for (const Step& s : leg.steps)
+                    {
+                        theGlobe.prepare(s);
+                        theGlobe.prepare(Step(-s.first, -s.second));
+                    }
+    }
 
     for (PieceType pt = PAWN; pt <= KING; ++pt)
     {
@@ -519,6 +900,7 @@ void Bitboards::init_pieces() {
 
         // Pieces with extended notation do not use any tables
         extendedPatterns[pt] = &pi->patterns;
+        find_lines(pt);
         if (!pi->patterns.empty())
         {
             AttackRiderTypes[pt] = MoveRiderTypes[0][pt] = MoveRiderTypes[1][pt] = RIDER_EXTENDED;
@@ -599,6 +981,9 @@ void Bitboards::init_pieces() {
             }
         }
     }
+
+    if (globe)
+        theGlobe.prepare_distances();
 }
 
 
@@ -619,9 +1004,7 @@ void Bitboards::init() {
                               | SquareBB[make_square(f, r)]
                               | (f > FILE_A ? BoardSizeBB[f - 1][r] : Bitboard(0));
 
-    for (Square s1 = SQ_A1; s1 <= SQ_MAX; ++s1)
-        for (Square s2 = SQ_A1; s2 <= SQ_MAX; ++s2)
-            SquareDistance[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
+    init_distances();
 
 #ifdef PRECOMPUTED_MAGICS
     init_magics<RIDER>(RookTableH, RookMagicsH, RookDirectionsH, RookMagicHInit);

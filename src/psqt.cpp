@@ -626,6 +626,20 @@ void init(const Variant* v) {
                           : make_score(10, 10) * (1 + isSlowLeaper)
                               * (f + std::max(std::min(r, Rank(v->maxRank - r)), RANK_1)
                                  - v->maxFile / 2));
+            // All squares of a globe are alike, but pawns want to get closer to where they promote
+            if (v->globe)
+            {
+                int steps = 0;
+                if (v->promotionPawnTypes[WHITE] & pt)
+                    for (Square to = s; steps < 4 && is_ok(to) && !(v->promotionRegion[WHITE] & to);
+                         to        = globe_step(WHITE, to))
+                        steps++;
+                psq[pc][s] = score
+                           + (steps == 1   ? make_score(40, 90)
+                              : steps == 2 ? make_score(15, 40)
+                              : steps == 3 ? make_score(5, 10)
+                                           : SCORE_ZERO);
+            }
             // Add a penalty for unpromoted soldiers
             if (pt == SOLDIER && r < v->soldierPromotionRank)
                 psq[pc][s] -= score * (v->soldierPromotionRank - r) / (4 + f);

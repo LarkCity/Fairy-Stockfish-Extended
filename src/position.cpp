@@ -931,6 +931,28 @@ Bitboard Position::slider_blockers(Bitboard sliders, Square s, Bitboard& pinners
     }
     else
     {
+        // There can be several lines between two squares
+        if (JoinedBoard)
+        {
+            for (PieceSet ps = extended_pieces(); ps;)
+            {
+                const PieceType pt     = pop_lsb(ps);
+                const PieceType movePt = pt == KING ? king_type() : pt;
+                for (Bitboard b = sliders & pieces(c, pt) & PseudoAttacks[~c][movePt][s]; b;)
+                {
+                    const Square sniper = pop_lsb(b);
+                    for (Bitboard way : extended_ways(c, movePt, sniper, s, pieces()))
+                        if (way && !more_than_one(way))
+                        {
+                            blockers |= way;
+                            if (way & pieces(color_of(piece_on(s))))
+                                pinners |= sniper;
+                        }
+                }
+            }
+            return blockers;
+        }
+
         // Only piece types with blockable attacks can be snipers
         for (PieceSet ps = piece_types() & SniperTypes; ps;)
         {
@@ -1123,8 +1145,7 @@ Bitboard Position::attackers_to(
                     Square s2 = pop_lsb(asymmetricals);
                     if (is_extended(move_pt))
                     {
-                        const ExtendedMoves moves = extended_from(c, pt, s2, occupied, own);
-                        if ((moves.captures | moves.shots) & s)
+                        if (extended_attack(c, pt, s2, s, occupied, own))
                             b |= s2;
                     }
                     else if (attacks_bb(c, move_pt, s2, occupied) & s)
@@ -1692,10 +1713,7 @@ bool Position::would_attack(
     if (!(board_bb(c, pt) & target))
         return false;
     if (extended_piece(pt))
-    {
-        const ExtendedMoves moves = extended_from(c, pt, s, occupied, own);
-        return bool((moves.captures | moves.shots) & target);
-    }
+        return extended_attack(c, pt, s, target, occupied, own);
     Bitboard b = attacks_bb(c, pt == KING ? king_type() : pt, s, occupied);
     if (pt == SOLDIER && relative_rank(c, s, max_rank()) < var->soldierPromotionRank)
         b &= file_bb(s);
@@ -1774,9 +1792,8 @@ bool Position::gives_check(Move m) const {
         }
         else if (extended_piece(pt))
         {
-            const ExtendedMoves moves =
-              extended_from(sideToMove, pt, to, occupied, (pieces(sideToMove) & occupied) | to);
-            if ((moves.captures | moves.shots) & square<KING>(~sideToMove))
+            if (extended_attack(sideToMove, pt, to, square<KING>(~sideToMove), occupied,
+                                (pieces(sideToMove) & occupied) | to))
                 return true;
         }
         else if (AttackRiderTypes[pt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
@@ -2351,7 +2368,8 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                  & to))
     {
         assert(type_of(pc) != PAWN);
-        st->epSquares = between_bb(from, to) & var->enPassantRegion[them];
+        st->epSquares = (globe() ? square_bb(globe_step(us, from)) : between_bb(from, to))
+                      & var->enPassantRegion[them];
         for (Bitboard b = st->epSquares; b;)
             k ^= Zobrist::enpassant[file_of(pop_lsb(b))];
     }
@@ -3035,7 +3053,7 @@ bool Position::see_ge(Move m, Value threshold) const {
                 break;
 
             occupied ^= least_significant_square_bb(bb);
-            attackers |= attacks_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN);
+            attackers |= lines_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN);
         }
 
         else if ((bb = stmAttackers & pieces(KNIGHT)))
@@ -3052,7 +3070,7 @@ bool Position::see_ge(Move m, Value threshold) const {
                 break;
 
             occupied ^= least_significant_square_bb(bb);
-            attackers |= attacks_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN);
+            attackers |= lines_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN);
         }
 
         else if ((bb = stmAttackers & pieces(ROOK)))
@@ -3061,7 +3079,7 @@ bool Position::see_ge(Move m, Value threshold) const {
                 break;
 
             occupied ^= least_significant_square_bb(bb);
-            attackers |= attacks_bb<ROOK>(to, occupied) & pieces(ROOK, QUEEN);
+            attackers |= lines_bb<ROOK>(to, occupied) & pieces(ROOK, QUEEN);
         }
 
         else if ((bb = stmAttackers & pieces(QUEEN)))
@@ -3070,8 +3088,8 @@ bool Position::see_ge(Move m, Value threshold) const {
                 break;
 
             occupied ^= least_significant_square_bb(bb);
-            attackers |= (attacks_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN))
-                       | (attacks_bb<ROOK>(to, occupied) & pieces(ROOK, QUEEN));
+            attackers |= (lines_bb<BISHOP>(to, occupied) & pieces(BISHOP, QUEEN))
+                       | (lines_bb<ROOK>(to, occupied) & pieces(ROOK, QUEEN));
         }
 
         // fairy pieces

@@ -20,6 +20,7 @@
 #define BITBOARD_H_INCLUDED
 
 #include <string>
+#include <vector>
 
 #include "types.h"
 
@@ -506,6 +507,19 @@ struct ExtendedMoves {
 ExtendedMoves extended_moves(
   Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own, bool initial = false);
 
+bool extended_attacks(
+  Color c, PieceType pt, Square s, Square to, Bitboard occupied, Bitboard own, bool initial);
+
+/// extended_ways() lists the pieces in the way of such a piece, once for each way to the other
+/// square. It does not know all pieces, see Lines.
+std::vector<Bitboard> extended_ways(Color c, PieceType pt, Square s, Square to, Bitboard occupied);
+
+/// JoinedBoard tells that lines go around the board, which most tables do not know
+extern bool JoinedBoard;
+
+/// globe_step() is the square in front of another one on a globe
+Square globe_step(Color c, Square s);
+
 inline bool is_extended(PieceType pt) { return ExtendedTypes & pt; }
 
 
@@ -525,6 +539,19 @@ inline Bitboard attacks_bb(Color c, PieceType pt, Square s, Bitboard occupied) {
         b |= rider_attacks_bb(pop_rider(&r), s, occupied);
     while (r);
     return b & PseudoAttacks[c][pt][s];
+}
+
+
+/// lines_bb() is like attacks_bb<Pt>() for sliders and knights, on any board
+template<PieceType Pt>
+inline Bitboard lines_bb(Square s, Bitboard occupied) {
+#if defined(__GNUC__)
+    if (__builtin_expect(JoinedBoard, false))
+#else
+    if (JoinedBoard)
+#endif
+        return attacks_bb(WHITE, Pt, s, occupied);
+    return attacks_bb<Pt>(s, occupied);
 }
 
 

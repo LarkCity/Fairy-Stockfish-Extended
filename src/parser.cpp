@@ -559,6 +559,13 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("wrapFiles", v->wrapFiles);
     parse_attribute("wrapRanks", v->wrapRanks);
     parse_attribute("removedSquares", v->removedSquares);
+    parse_attribute("globe", v->globe);
+    if (v->globe && !is_globe_size(v->maxFile, v->maxRank))
+    {
+        if (DoCheck)
+            std::cerr << "globe - The board has to be 3n x 2n squares large." << std::endl;
+        v->globe = false;
+    }
     parse_attribute("seirawanGating", v->seirawanGating);
     parse_attribute("cambodianMoves", v->cambodianMoves);
     parse_attribute("diagonalLines", v->diagonalLines);

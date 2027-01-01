@@ -2047,7 +2047,7 @@ Variant* Variant::conclude() {
              && !flyingGeneral && !blastOnCapture && wallingRule == NO_WALLING;
 
     // Lines around the edge and squares that are no hurdles need the slower generic code
-    if (wrapFiles || wrapRanks || removedSquares)
+    if (wrapFiles || wrapRanks || removedSquares || globe)
         fastAttacks = fastAttacks2 = fastAttacksXiangqi = fastAttacksJanggi = fastLegal = false;
 
     // Initialize calculated NNUE properties

@@ -256,6 +256,7 @@ void PieceMap::init(const Variant* v) {
     wrapFiles      = v && v->wrapFiles;
     wrapRanks      = v && v->wrapRanks;
     removedSquares = v ? v->removedSquares : Bitboard(0);
+    globe          = v && v->globe;
     maxFile        = v ? v->maxFile : FILE_MAX;
     maxRank        = v ? v->maxRank : RANK_MAX;
     add(PAWN, from_betza("fmWfceF", "pawn"));
@@ -301,7 +302,7 @@ void PieceMap::init(const Variant* v) {
     // Pawns have a move generation of their own
     for (auto& [pt, p] : *this)
         if (pt != PAWN && p->patterns.empty()
-            && (wrapFiles || wrapRanks || (removedSquares && is_hopper(*p))))
+            && (globe || wrapFiles || wrapRanks || (removedSquares && is_hopper(*p))))
         {
             PieceInfo* traced = new PieceInfo(*p);
             traced->patterns  = steps_to_patterns(*p);

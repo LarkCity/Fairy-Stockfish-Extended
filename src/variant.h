@@ -120,6 +120,7 @@ struct Variant {
     bool          wrapFiles                    = false;
     bool          wrapRanks                    = false;
     Bitboard      removedSquares               = 0;
+    bool          globe                        = false;
     bool          seirawanGating               = false;
     bool          cambodianMoves               = false;
     Bitboard      diagonalLines                = 0;

@@ -200,6 +200,7 @@ class Position {
     bool               wall_or_move() const;
     bool               wall_after_drops() const;
     bool               wrap_files() const;
+    bool               globe() const;
     bool               places_wall(Move m) const;
     Bitboard           walling_region(Color c) const;
     bool               seirawan_gating() const;
@@ -302,6 +303,8 @@ class Position {
     PieceSet extended_pieces() const;
     ExtendedMoves
          extended_from(Color c, PieceType pt, Square s, Bitboard occupied, Bitboard own) const;
+    bool extended_attack(
+      Color c, PieceType pt, Square s, Square to, Bitboard occupied, Bitboard own) const;
     bool can_swap(PieceType pt, bool own, PieceType other) const;
     bool would_attack(
       Color c, PieceType pt, Square s, Square target, Bitboard occupied, Bitboard own) const;
@@ -900,6 +903,11 @@ inline bool Position::wrap_files() const {
     return var->wrapFiles;
 }
 
+inline bool Position::globe() const {
+    assert(var != nullptr);
+    return var->globe;
+}
+
 inline bool Position::wall_after_drops() const {
     assert(var != nullptr);
     return walling() && var->wallAfterDrops;
@@ -1331,6 +1339,16 @@ inline Bitboard Position::pseudo_royals() const {
     return var->extinctionPseudoRoyal ? st->pseudoRoyals : Bitboard(0);
 }
 
+/// Position::extended_attack() tests whether such a piece attacks a square
+
+inline bool Position::extended_attack(
+  Color c, PieceType pt, Square s, Square to, Bitboard occupied, Bitboard own) const {
+    if (pt == SOLDIER && !(promoted_soldiers(c) & s) && file_of(s) != file_of(to))
+        return false;
+    return extended_attacks(c, pt == KING ? king_type() : pt, s, to, occupied, own,
+                            bool(initial_region(c, pt) & s));
+}
+
 /// Position::extended_from() has the moves of a piece with extended Betza notation
 /// including its initial moves
 
@@ -1543,6 +1561,9 @@ inline Square Position::capture_square(Square to) const {
         // For longer custom en passant paths, we take the frontmost piece
         return sideToMove == WHITE ? lsb(customEp) : msb(customEp);
     }
+    else if (globe())
+        // There, pawns only make double steps, so it is right behind
+        return globe_step(~sideToMove, to);
     else
     {
         // The capture square of normal en passant is the closest piece behind the target square
